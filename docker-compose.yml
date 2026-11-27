@@ -1,0 +1,35 @@
+# 生产级数据层：PostgreSQL（会话状态）+ Redis（缓存/限流）
+# 本地默认不需要 Docker——应用默认用 memory/sqlite checkpointer。
+# 需要真实数据库时：docker compose up -d，然后设置：
+#   FW2_CHECKPOINTER=postgres
+#   FW2_POSTGRES_DSN=postgresql://fw2:fw2@localhost:5432/fw2
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: fastwork-v2-pg
+    environment:
+      POSTGRES_USER: fw2
+      POSTGRES_PASSWORD: fw2
+      POSTGRES_DB: fw2
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fw2"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: fastwork-v2-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+
+volumes:
+  pgdata:
+  redisdata:
