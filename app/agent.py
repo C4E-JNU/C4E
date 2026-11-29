@@ -25,12 +25,7 @@ from .tools import TOOLS
 
 
 def _build_model():
-    """模型工厂：真实 DeepSeek 或离线 Mock。无 key 自动降级，保证 demo 能跑。"""
-    if settings.use_mock:
-        # 离线也演示完整链路：工具调用 → 结果回灌 → 流式答案。
-        from .mock_model import ToolCallingMock
-
-        return ToolCallingMock()
+    """模型工厂：真实 DeepSeek 官方 provider，不做离线降级。"""
     return ChatDeepSeek(
         model=settings.model.split(":", 1)[-1],
         api_key=settings.deepseek_api_key,

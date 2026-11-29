@@ -91,15 +91,6 @@ def translate(langgraph_stream: Iterator[tuple], message_id: str | None = None) 
                     slot["id"] = tcc["id"]
                 slot["raw"] += tcc.get("args") or ""
 
-            # Mock 模型直接给完整 tool_calls（无 chunks）——兼容处理
-            if not tccs and getattr(chunk, "tool_calls", None):
-                for i, tc in enumerate(chunk.tool_calls):
-                    slot = calls.setdefault(i, {"name": "", "id": "", "raw": ""})
-                    slot["name"] = tc.get("name") or slot["name"]
-                    slot["id"] = tc.get("id") or slot["id"]
-                    if tc.get("args"):
-                        slot["args"] = tc["args"]
-
         # ---- 工具结果：此时参数已完整，发 available + output ----
         if isinstance(chunk, ToolMessage):
             call_id = chunk.tool_call_id

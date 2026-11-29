@@ -1,77 +1,36 @@
-"""FastAPI 集成测试：进程内起服务，验证流式端点与多轮。用 mock 保证离线可跑。"""
-import json
-import os
-import threading
-import time
+"""FastAPI 集成测试：用 TestClient 进程内测试，不起真实端口。
 
-os.environ["FW2_MODEL"] = "mock:test"
+只测不依赖模型的基础端点（健康/状态/CORS/会话）。
+聊天流式链路依赖真实 API key，属于手动端到端验证范畴。
+"""
+from fastapi.testclient import TestClient
 
-import httpx
-import uvicorn
+from api.main import app
 
-
-PORT = 8899
-_server: uvicorn.Server | None = None
-_base = f"http://127.0.0.1:{PORT}"
-
-
-def _start():
-    global _server
-    cfg = uvicorn.Config("api.main:app", host="127.0.0.1", port=PORT, log_level="error")
-    _server = uvicorn.Server(cfg)
-    threading.Thread(target=_server.run, daemon=True).start()
-    for _ in range(50):
-        try:
-            httpx.get(_base + "/api/health", timeout=0.3)
-            return
-        except Exception:
-            time.sleep(0.1)
-    raise RuntimeError("服务未能启动")
-
-
-_start()
-
-
-def _chat(session: str, text: str) -> list[dict]:
-    body = {"id": session, "messages": [{"role": "user", "parts": [{"type": "text", "text": text}]}]}
-    frames = []
-    with httpx.stream("POST", _base + "/api/chat", json=body, timeout=30) as r:
-        assert r.headers.get("x-vercel-ai-ui-message-stream") == "v1"
-        for line in r.iter_lines():
-            if not line.startswith("data: "):
-                continue
-            payload = line[6:]
-            if payload == "[DONE]":
-                frames.append({"type": "[DONE]"})
-                break
-            frames.append(json.loads(payload))
-    return frames
+client = TestClient(app)
 
 
 def test_health_and_status():
-    assert httpx.get(_base + "/api/health").json()["ok"] is True
-    st = httpx.get(_base + "/api/status").json()
-    assert st["offline"] is True
+    assert client.get("/api/health").json()["ok"] is True
+    st = client.get("/api/status").json()
+    assert st["model"] == "deepseek:deepseek-chat"
     assert len(st["tools"]) == 6
+    assert "ready" in st  # 取代旧的 offline：现在只报告 key 是否就绪
 
 
-def test_chat_stream_has_tool_trace():
-    frames = _chat("test-api-1", "算 123*456")
-    types = [f["type"] for f in frames]
-    assert "tool-input-available" in types
-    assert "tool-output-available" in types
-    assert "text-delta" in types
-    assert frames[-1]["type"] == "[DONE]"
+def test_status_uses_cors_whitelist():
+    """预检应回显白名单 origin，而不是 *. """
+    r = client.options(
+        "/api/chat",
+        headers={
+            "Origin": "http://localhost:3000",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert r.headers.get("access-control-allow-origin") == "http://localhost:3000"
 
 
-def test_multi_turn_via_checkpointer():
-    _chat("test-api-2", "算 123*456")
-    frames = _chat("test-api-2", "再算一次")
-    assert any(f["type"] == "text-delta" for f in frames)
-    assert frames[-1]["type"] == "[DONE]"
-
-
-def test_sessions_recorded():
-    _chat("test-api-3", "你好")
-    sessions = httpx.get(_base + "/api/sessions").json()["sessions"]
-    assert any(s["id"] == "test-api-3" for s in sessions)
+def test_sessions_endpoint():
+    r = client.get("/api/sessions")
+    assert r.status_code == 200
+    assert "sessions" in r.json()

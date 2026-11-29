@@ -12,7 +12,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_prefix="FW2_", extra="ignore")
 
-    # 模型：deepseek:deepseek-chat 走官方 provider；留空则降级 Mock
+    # 模型：官方 provider 全名，deepseek:deepseek-chat
     model: str = "deepseek:deepseek-chat"
     # 同时认 FW2_DEEPSEEK_API_KEY（带前缀）和 DEEPSEEK_API_KEY（通用）
     deepseek_api_key: str = Field(
@@ -39,10 +39,6 @@ class Settings(BaseSettings):
     host: str = "127.0.0.1"
     port: int = 8000
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
-
-    @property
-    def use_mock(self) -> bool:
-        return self.model.startswith("mock:") or not self.deepseek_api_key
 
     @property
     def origins(self) -> list[str]:

@@ -31,7 +31,7 @@ bash start.sh    :: macOS / Linux
 
 首次启动自动装依赖。后端 `http://localhost:8000`，前端 `http://localhost:3000`。
 
-无 `DEEPSEEK_API_KEY` 时自动降级为离线 Mock（仍演示完整工具调用 + 流式链路）。
+需要有效的 `DEEPSEEK_API_KEY`（写进 `.env`）。本项目只走真实模型，不提供离线 Mock 降级。
 
 ## 环境变量
 
@@ -40,7 +40,7 @@ bash start.sh    :: macOS / Linux
 | 变量 | 说明 | 默认 |
 |---|---|---|
 | `FW2_MODEL` | 模型，`deepseek:deepseek-chat` | DeepSeek |
-| `FW2_DEEPSEEK_API_KEY` | API key | 空则 Mock |
+| `FW2_DEEPSEEK_API_KEY` | API key（必填） | 空 |
 | `FW2_CHECKPOINTER` | `memory` / `sqlite` / `postgres` | `memory` |
 | `FW2_POSTGRES_DSN` | PG 连接串 | 空 |
 | `FW2_WORKSPACE` | 文件工具工作根 | `.` |
@@ -59,14 +59,14 @@ app/
   config.py        pydantic-settings 配置，环境切换
   tools.py         6 个 LangChain @tool 工具
   agent.py         create_agent 工厂 + checkpointer 切换
-  mock_model.py    支持 bind_tools 的离线模型
 api/
   main.py          FastAPI 端点 + SSE 流式响应
   stream_protocol.py  LangGraph 事件 → AI SDK 协议翻译
 web/
   app/page.tsx     useChat 聊天界面 + 工具轨迹卡片
 tests/
-  test_protocol.py 协议层测试
+  test_protocol.py 协议层单测（直接构造事件流，无模型依赖）
+  test_api.py      FastAPI 基础端点测试
 ```
 
 ## 关键设计
@@ -82,4 +82,4 @@ tests/
 uv run python -c "...内联 runner..."
 ```
 
-协议层 5 项测试（无 key 依赖）验证帧序列、工具轨迹、逐块文本、SSE 格式。
+协议层 7 项单测（无模型、无 key 依赖）直接构造 `(chunk, meta)` 事件流，验证帧序列、工具参数累积、工具轨迹、逐块文本、SSE 格式、帧顺序；API 层 3 项测健康/状态/CORS/会话。聊天流式链路用真实 API 手动端到端验证。
