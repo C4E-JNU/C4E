@@ -7,8 +7,8 @@
 ## 架构
 
 ```
-浏览器 (Next.js 16 + React 19 + AI SDK 7)
-   │  useChat → DefaultChatTransport → POST /api/chat (UIMessage[])
+浏览器 (Next.js 16 + React 19 + AI SDK 7 + assistant-ui)
+   │  useChatRuntime → DefaultChatTransport → POST /api/chat (UIMessage[])
    ▼
 FastAPI  (流式协议翻译层)
    │  stream_mode="messages" → UI Message Stream v1 (SSE)
@@ -77,13 +77,16 @@ web/
   app/globals.css      全部样式（零 UI 库，加载快）
   components/
     Landing.tsx        C4E 大 logo 主页（用户特化）
-    Workspace.tsx      三栏工作台
+    Workspace.tsx      三栏工作台 + useChatRuntime 基座
+    AuiThread.tsx      assistant-ui 原语（Thread/Composer/Message）
     Sidebar.tsx        会话列表 + 工作区文件树
-    ChatStream.tsx     消息流
-    ToolTrace.tsx      工具参数/返回全量卡片（用户特化）
+    ChatStream.tsx     工具 part 判定辅助
     TracePanel.tsx     右侧执行轨迹时间线
     FileModal.tsx      文件悬浮窗（用户特化）
-    api.ts / types.ts
+    affectui/          ToolCallCard / ThinkingLoader / DecisionInbox（MIT，用户特化）
+    api.ts / types.ts / aui-types.ts
+  THIRD_PARTY_NOTICES.md  开源组件版权声明
+  licenses/              MIT 许可证全文
   public/c4e-logo.png, c4e-icon.png, favicon.ico
 tests/
   test_protocol.py 协议层单测（直接构造事件流，无模型依赖）
@@ -104,6 +107,7 @@ workspace/          容器内默认工作区挂载点
 4. **数据层单一 SQLite**：WAL 模式，零外部服务、重启不丢会话。50 人规模单库够用，不做多后端切换——多后端是框架能力，不是产品功能。
 5. **容器化是主流基线**：Dockerfile + compose 编排前后端；SQLite 的 `.db/-wal/-shm` 同一个命名卷，工作区单独 bind mount，不引入额外服务。
 6. **C4E 品牌与悬浮窗（用户特化）**：复用老项目的大 logo 主页与 C4E 图标；文件查看用居中悬浮窗（带遮罩、ESC 关闭、200 行分段），不占用侧边栏。
+7. **前端基座 assistant-ui + 过程组件 affectui**：对话状态机用 assistant-ui 的 `useChatRuntime`（MIT，13.5k stars，LangGraph 官方适配），工具卡片与思考阶段用 affectui 的 `ToolCallCard` / `ThinkingLoader`（MIT，单文件组件无外部依赖）。两者都是"先主流基座 + 特化过程展示"的组合；版权声明见 `web/THIRD_PARTY_NOTICES.md`。
 
 ## 当前能力边界
 
