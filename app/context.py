@@ -12,8 +12,8 @@
    不做精确 tokenizer——估算误差 10% 对"还剩多少额度"这个用途足够。
 2. spill：单个工具结果超过阈值就写进 `<分组目录>/.spill/`，只把首尾 + 路径给
    模型，需要细节时它自己用 files_read 去读。文件是真的，不丢信息。
-3. 压缩：不手写摘要逻辑，交给 LangChain 的 SummarizationMiddleware（见 agent.py），
-   这里只给预算常量。框架自带的东西不要重写。
+3. 压缩：不手写摘要逻辑，交给 LangChain 的中间件（见 agent.py），这里只提供
+   预算/触发点这类共用算式。阈值、保留条数、落盘大小全部来自设置页（settings_store）。
 """
 from __future__ import annotations
 
@@ -21,15 +21,10 @@ import re
 import time
 from pathlib import Path
 
-from .config import settings
+from . import settings_store as store
 from .paths import current_cwd
 
 SPILL_DIR = ".spill"
-# 单个工具结果超过这个量就落盘（约 900 tokens ≈ 3000 汉字）
-SPILL_LIMIT_TOKENS = 900
-# 回传给模型的首尾行数
-SPILL_HEAD_LINES = 24
-SPILL_TAIL_LINES = 8
 
 _SAFE = re.compile(r"[^0-9A-Za-z_\-]+")
 
@@ -55,7 +50,13 @@ def count_message_tokens(messages: list[dict]) -> int:
 
 
 def budget() -> int:
-    return int(settings.context_budget)
+    return int(store.get("ctx.budget"))
+
+
+def trigger_tokens() -> int:
+    """压缩触发点 = 预算 × 触发比，与 agent.py 建中间件时用的是同一个算式。"""
+    values = store.values()
+    return max(2000, int(values["ctx.budget"] * values["ctx.compactAt"]))
 
 
 def ratio(tokens: int) -> float:
@@ -63,14 +64,24 @@ def ratio(tokens: int) -> float:
     return round(tokens / b, 4) if b else 0.0
 
 
-def spill(name: str, text: str, limit_tokens: int = SPILL_LIMIT_TOKENS) -> str:
+def spill(name: str, text: str, limit_tokens: int | None = None) -> str:
     """超大工具结果落盘，返回"首尾 + 路径"的替身文本。
 
-    落盘失败（只读目录等）就退回硬截断——宁可少给信息，也不能让工具报错。
+    参数来自设置页（阈值/首尾行数）。关掉落盘时不假装保留全文——直接硬截断，
+    并在文本里说清楚被截掉了多少，模型才知道"要不要换个方式取数据"。
+    落盘失败（只读目录等）同样退回硬截断：宁可少给信息，也不能让工具报错。
     """
+    values = store.values()
+    limit = int(limit_tokens if limit_tokens is not None else values["ctx.spillTokens"])
     tokens = count_tokens(text)
-    if tokens <= limit_tokens:
+    if tokens <= limit:
         return text
+
+    if not values["ctx.spill"]:
+        return (
+            text[: limit * 4]
+            + f"\n... [结果约 {tokens} tokens，超过 {limit}；落盘已关闭，只保留前 {limit * 4} 字符]"
+        )
 
     try:
         root = current_cwd()
@@ -83,12 +94,14 @@ def spill(name: str, text: str, limit_tokens: int = SPILL_LIMIT_TOKENS) -> str:
     except OSError:
         return text[:4000] + f"\n... [已截断，原结果约 {tokens} tokens]"
 
+    head_lines = int(values["ctx.spillHead"])
+    tail_lines = int(values["ctx.spillTail"])
     lines = text.splitlines()
-    head = "\n".join(lines[:SPILL_HEAD_LINES])
-    tail = "\n".join(lines[-SPILL_TAIL_LINES:]) if len(lines) > SPILL_HEAD_LINES else ""
+    head = "\n".join(lines[:head_lines])
+    tail = "\n".join(lines[-tail_lines:]) if tail_lines and len(lines) > head_lines else ""
     body = f"[结果较大：约 {tokens} tokens / {len(lines)} 行，全文已落盘到 {rel}]\n{head}"
     if tail:
-        body += f"\n...（中间省略 {max(0, len(lines) - SPILL_HEAD_LINES - SPILL_TAIL_LINES)} 行）...\n{tail}"
+        body += f"\n...（中间省略 {max(0, len(lines) - head_lines - tail_lines)} 行）...\n{tail}"
     body += f"\n[需要细节用 files_read 读 {rel}，可按 offset 分段]"
     return body
 

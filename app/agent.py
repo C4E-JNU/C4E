@@ -6,52 +6,116 @@
 - 老项目 context_guard.py 的预算 → 这里由工具返回截断 + 框架状态管理承担
 - 老项目 registry.py 的注册表 → 这里 @tool 装饰器 + TOOLS 列表
 
-关键：内核只有这一个入口，FastAPI 只调用 build_agent / run_agent，不碰图细节。
+关键：内核只有这一个入口，FastAPI 只调用 get_agent / stream_events，不碰图细节。
+
+参数化（为什么是"重建"而不是"运行时改"）
+----------------------------------------
+模型、温度、中间件阈值在 create_agent 编译期就固定了，框架没有提供热改接口。
+所以设置页改完参数后，这里按**参数指纹**重建 agent；checkpointer 是进程级单例，
+重建不会丢会话状态（状态在 SQLite 里，不在 agent 对象里）。
+这与主流做法一致：Claude Code 改配置要重启会话，Cursor 改模型参数下一轮生效。
 """
 from __future__ import annotations
 
 import sqlite3
+import threading
 from pathlib import Path
-from typing import Any
 
+from langchain.agents import create_agent
+from langchain.agents.middleware import (
+    ClearToolUsesEdit,
+    ContextEditingMiddleware,
+    SummarizationMiddleware,
+    dynamic_prompt,
+)
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_deepseek import ChatDeepSeek
-from langchain.agents import create_agent
-from langchain.agents.middleware import SummarizationMiddleware
 from langgraph.checkpoint.sqlite import SqliteSaver
 
+from . import memory, settings_store
 from .config import settings
 from .tools import TOOLS
 
+# checkpointer 必须进程级唯一：每轮重建 agent 时如果新建连接，
+# 50 个会话就会泄漏 50 条 SQLite 连接，WAL 文件也会被反复打开。
+_CHECKPOINTER: SqliteSaver | None = None
+_CP_LOCK = threading.Lock()
 
-def _build_model():
+# 已编译 agent 的缓存：指纹不变就复用
+_CACHE: dict[str, object] = {"fingerprint": None, "agent": None}
+_CACHE_LOCK = threading.Lock()
+
+
+def _build_model(cfg: dict):
     """模型工厂：真实 DeepSeek 官方 provider，不做离线降级。"""
     return ChatDeepSeek(
-        model=settings.model.split(":", 1)[-1],
+        model=cfg["model.name"],
         api_key=settings.deepseek_api_key,
-        temperature=0,
+        temperature=cfg["model.temperature"],
+        max_tokens=int(cfg["model.maxTokens"]) or None,
+        top_p=cfg["model.topP"],
         streaming=True,
     )
 
 
-def _build_middleware():
-    """上下文压缩：用框架自带的摘要中间件，不手写。
+def _build_middleware(cfg: dict):
+    """上下文压缩：三种方式都是框架自带实现，不手写摘要逻辑。
 
-    对照 DSH 的 compaction（阈值 0.8、保留 16%）：这里是 LangChain 官方实现，
-    语义一致——超过预算的 80% 就把较早的消息压成一段摘要，只保留最近 20 条。
-    为什么保留"消息条数"而不是"token 比例"：工具结果长短差异极大，按条数保留
-    更可预测；按比例保留容易一次留太少、丢掉刚刚建立的上下文。
+    - summary：SummarizationMiddleware。到阈值把较早的消息压成结构化摘要
+      （SESSION INTENT / SUMMARY / ARTIFACTS / NEXT STEPS），保留最近 N 条。
+    - clear：ContextEditingMiddleware + ClearToolUsesEdit。Anthropic 的 context
+      editing 语义：只把旧工具结果换成占位符，对话文本原样保留。适合"工具输出
+      很长、但对话本身不长"的编码任务。
+    - off：只计量、只落盘，不压缩（长会话最终会撞模型窗口，由用户自己承担）。
+
+    触发点统一用 tokens 而不是 fraction：fraction 依赖模型自报的窗口大小，
+    和我们设置页里的预算可能不是一个数，会出现"显示 60% 却已经压缩"的怪现象。
     """
-    return [
-        SummarizationMiddleware(
-            model=_build_model(),
-            trigger=("tokens", int(settings.context_budget * 0.8)),
-            keep=("messages", 20),
+    strategy = cfg["ctx.strategy"]
+    trigger = max(2000, int(cfg["ctx.budget"] * cfg["ctx.compactAt"]))
+    middleware: list = []
+
+    if strategy == "summary":
+        kwargs: dict = {
+            "trigger": ("tokens", trigger),
+            "keep": ("messages", int(cfg["ctx.keepMessages"])),
+            "trim_tokens_to_summarize": int(cfg["ctx.trimToSummarize"]),
+        }
+        custom = (cfg["ctx.summaryPrompt"] or "").strip()
+        # 占位符缺失时框架 format 会抛错，宁可用默认提示词也不要让一轮直接失败
+        if custom and "{messages}" in custom:
+            kwargs["summary_prompt"] = custom
+        middleware.append(SummarizationMiddleware(model=_build_model(cfg), **kwargs))
+    elif strategy == "clear":
+        middleware.append(
+            ContextEditingMiddleware(
+                edits=[
+                    ClearToolUsesEdit(
+                        trigger=trigger,
+                        keep=int(cfg["ctx.keepToolResults"]),
+                    )
+                ]
+            )
         )
-    ]
+
+    # 动态系统提示：基础提示 + 个性化追加 + 三层记忆。记忆按轮拼装（见
+    # memory.compose），存在 ContextVar 里，工具调用多步时不会重复读盘。
+    @dynamic_prompt
+    def _prompt(request) -> str:  # noqa: ARG001 - 框架要求接收 ModelRequest
+        block = memory.current_block()
+        extra = str(cfg["prompt.append"] or "").strip()
+        parts = [settings.system_prompt]
+        if extra:
+            parts.append(extra)
+        if block:
+            parts.append(block)
+        return "\n\n".join(parts)
+
+    middleware.append(_prompt)
+    return middleware
 
 
-def _build_checkpointer():
+def _build_checkpointer() -> SqliteSaver:
     """单一 SQLite checkpointer：WAL 模式，零外部服务，重启不丢会话。
 
     50 人规模单库足够，不搞多后端切换——那是框架能力，不是产品功能。
@@ -67,15 +131,37 @@ def _build_checkpointer():
     return saver
 
 
-def build_agent():
-    """构建编译好的 LangGraph agent。单例由调用方持有。"""
+def checkpointer() -> SqliteSaver:
+    global _CHECKPOINTER
+    if _CHECKPOINTER is None:
+        with _CP_LOCK:
+            if _CHECKPOINTER is None:
+                _CHECKPOINTER = _build_checkpointer()
+    return _CHECKPOINTER
+
+
+def build_agent(cfg: dict | None = None):
+    """构建编译好的 LangGraph agent。单例由 get_agent 持有。"""
+    cfg = cfg or settings_store.values()
     return create_agent(
-        model=_build_model(),
+        model=_build_model(cfg),
         tools=TOOLS,
-        middleware=_build_middleware(),
-        checkpointer=_build_checkpointer(),
-        system_prompt=settings.system_prompt,
+        middleware=_build_middleware(cfg),
+        checkpointer=checkpointer(),
     )
+
+
+def get_agent():
+    """当前参数对应的 agent；参数变了自动重建，没变直接复用。"""
+    fp = settings_store.fingerprint()
+    agent = _CACHE["agent"]
+    if agent is not None and _CACHE["fingerprint"] == fp:
+        return agent
+    with _CACHE_LOCK:
+        if _CACHE["agent"] is None or _CACHE["fingerprint"] != fp:
+            _CACHE["agent"] = build_agent()
+            _CACHE["fingerprint"] = fp
+        return _CACHE["agent"]
 
 
 def to_langchain_messages(ui_messages: list[dict]) -> list:

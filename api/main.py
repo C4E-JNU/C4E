@@ -48,8 +48,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from app import context as ctx_util
-from app import db, events, paths, present, snapshot
-from app.agent import build_agent, stream_events
+from app import db, events, memory, paths, present, snapshot
+from app import settings_store
+from app.agent import get_agent, stream_events
 from app.config import settings
 from app.scheduler import execute as run_automation, next_run_ts, scheduler_loop
 from app.tools import TOOLS, describe_tools
@@ -61,13 +62,11 @@ db.init_db()
 # 服务重启后残留的"运行中"记录：超过 6 小时一律视为僵尸
 db.clear_stale_running()
 
-# agent 单例：checkpointer 持有会话状态，必须进程级唯一
-AGENT = build_agent()
-
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    task = asyncio.create_task(scheduler_loop(AGENT))
+    # 传工厂而不是实例：设置页改了模型/压缩参数，调度器下一轮也要用新配置
+    task = asyncio.create_task(scheduler_loop(get_agent))
     try:
         yield
     finally:
@@ -95,13 +94,15 @@ def health():
 
 @app.get("/api/status")
 def status():
+    values = settings_store.values()
     return {
-        "model": settings.model,
+        "model": f"deepseek:{values['model.name']}",
         "ready": bool(settings.deepseek_api_key),
         "storage": f"sqlite://{settings.sqlite_path}",
         "tools": [t.name for t in TOOLS],
         "toolSpecs": describe_tools(),
-        "contextBudget": settings.context_budget,
+        "contextBudget": values["ctx.budget"],
+        "runtime": values,
         "usage": USAGE,
         "running": len(db.running_sessions()),
         # 数据自洽：分组存在但 workspace 对不上的会话必须是 0 条
@@ -359,28 +360,108 @@ def session_context(session_id: str):
     messages = events.derive_messages(session_id)
     tokens = ctx_util.count_message_tokens(messages)
     group = db.group_for_session(session_id)
+    values = settings_store.values()
+    mem = memory.compose(session_id, (group or {}).get("id"), values)
     return {
         "tokens": tokens,
-        "budget": ctx_util.budget(),
+        "budget": values["ctx.budget"],
         "ratio": ctx_util.ratio(tokens),
+        "triggerTokens": ctx_util.trigger_tokens(),
+        "compactAt": values["ctx.compactAt"],
+        "strategy": values["ctx.strategy"],
+        "keepMessages": values["ctx.keepMessages"],
+        "memTokens": mem["tokens"],
         "messages": len(messages),
         "turns": events.turns(session_id),
         "spills": ctx_util.spill_files(Path(group["path"])) if group else [],
     }
 
 
-# ---------------- 设置 ----------------
+# ---------------- 设置与参数 ----------------
 
 @app.get("/api/settings")
 def get_settings():
-    return {"settings": db.load_settings()}
+    """返回原始 KV（主题/字号等前端偏好）加上可视化参数当前值。"""
+    return {"settings": db.load_settings(), "values": settings_store.values()}
+
+
+@app.get("/api/settings/schema")
+def settings_schema():
+    """参数清单：前端按 schema 渲染，不再硬编码每一行。"""
+    return settings_store.describe()
 
 
 @app.put("/api/settings")
 async def put_settings(request: Request):
     body = await request.json()
     values = body.get("settings") if isinstance(body.get("settings"), dict) else body
-    return {"settings": db.save_settings(values or {})}
+    values = values or {}
+    # 主题/字号这类前端偏好照旧存 KV；内核参数走白名单 + 类型校验
+    extra = {k: v for k, v in values.items() if k not in settings_store.DEFAULTS}
+    if extra:
+        db.save_settings(extra)
+    return {"settings": db.load_settings(), "values": settings_store.update(values)}
+
+
+# ---------------- 记忆（三层） ----------------
+
+def _memory_refs(session_id: str | None, group_id: str | None) -> tuple[dict, dict | None]:
+    """解析这次要展示哪一层：会话决定了分组，显式 groupId 优先。
+
+    未分组的会话在对话时落在默认分组（工具 cwd 也是那里），所以这里同样回退，
+    否则界面显示"组内记忆为空"、磁盘上却真有一份，用户会以为写丢了。
+    """
+    session = db.get_session(session_id) if session_id else None
+    gid = group_id or (session or {}).get("groupId")
+    if not gid and session:
+        gid = db.ensure_default_group()["id"]
+    group = db.get_group(gid) if gid else None
+    return session or {}, group
+
+
+@app.get("/api/memory")
+def read_memory(sessionId: str | None = None, groupId: str | None = None):
+    """三层记忆 + 实际注入预览。前端保存后重拉这一个接口就能刷新全部卡片。"""
+    session, group = _memory_refs(sessionId, groupId)
+    sid = session.get("id") or ""
+    values = settings_store.values()
+    effective = memory.compose(sid, (group or {}).get("id"), values)
+    return {
+        "session": {"id": sid, "title": session.get("title")} if sid else None,
+        "group": group,
+        "layers": effective["layers"],
+        "effective": {
+            "text": effective["text"],
+            "tokens": effective["tokens"],
+            "chars": effective["chars"],
+        },
+        "auto": memory.session_digest(sid) if sid else [],
+        "values": {k: values[k] for k in values if k.startswith("mem.")},
+    }
+
+
+@app.put("/api/memory")
+async def write_memory(request: Request):
+    body = await request.json()
+    scope = (body.get("scope") or "").strip()
+    ref = (body.get("ref") or "").strip()
+    text = body.get("text") or ""
+    if scope not in ("global", "group", "session"):
+        raise HTTPException(status_code=400, detail="scope 只能是 global / group / session")
+    if scope == "group" and not db.get_group(ref):
+        raise HTTPException(status_code=404, detail="group not found")
+    if scope == "session" and (not ref or not db.get_session(ref)):
+        # 会话可能还没落库（新任务第一次提问前），此时拒绝写入，避免产生孤儿记忆
+        raise HTTPException(status_code=404, detail="session not found")
+    item = memory.write(scope, ref, text)
+    return {"layer": item, "ok": True}
+
+
+@app.delete("/api/memory")
+def delete_memory(scope: str, ref: str = ""):
+    if scope not in ("global", "group", "session"):
+        raise HTTPException(status_code=400, detail="scope 只能是 global / group / session")
+    return {"layer": memory.clear(scope, ref), "ok": True}
 
 
 # ---------------- 自动化（定时任务） ----------------
@@ -448,7 +529,7 @@ async def run_automation_now(automation_id: str):
     if not item:
         raise HTTPException(status_code=404, detail="automation not found")
     # 后台跑，立刻返回：一次自动化可能要跑几十秒，不该阻塞请求
-    asyncio.create_task(run_automation(AGENT, item, advance=False))
+    asyncio.create_task(run_automation(get_agent, item, advance=False))
     return {"ok": True}
 
 
@@ -474,12 +555,14 @@ async def chat(request: Request):
     # 先落 turn/start：浏览器中途关掉，用户消息也不会丢
     turn = events.begin_turn(session_id, user_text)
     USAGE["requests"] += 1
+    # 参数可能刚被改过：这里取一次，指纹变了就重建（不阻塞这一轮的流式输出）
+    agent = get_agent()
 
     async def agen():
         box: dict[str, Any] = {"presented": [], "changed": [], "status": "ok"}
         recorder = TurnRecorder(session_id, turn["turnId"])
         try:
-            async for sse_frame in _async_frames(messages, session_id, group["path"], box):
+            async for sse_frame in _async_frames(agent, messages, session_id, group, box):
                 if '"tool-input-available"' in sse_frame:
                     USAGE["tool_calls"] += 1
                 recorder.feed(sse_frame)
@@ -493,6 +576,14 @@ async def chat(request: Request):
                 presented=box["presented"],
                 changed=box["changed"],
             )
+            # 组内记忆的自动进度：在提交之后写，失败的轮次也要留痕
+            try:
+                memory.digest_turn(
+                    group, user_text, box["changed"], box["status"]
+                )
+            except Exception:
+                # 记忆写失败不能影响这一轮的收尾
+                pass
 
     return StreamingResponse(
         agen(),
@@ -506,7 +597,7 @@ async def chat(request: Request):
 
 
 async def _async_frames(
-    messages: list[dict], session_id: str, workspace: str, box: dict[str, Any]
+    agent, messages: list[dict], session_id: str, group: dict[str, Any], box: dict[str, Any]
 ):
     """把同步的 LangGraph 流包成异步生成器，避免在事件循环里阻塞。
 
@@ -519,17 +610,21 @@ async def _async_frames(
     """
     loop = asyncio.get_running_loop()
     q: asyncio.Queue[str | None] = asyncio.Queue()
+    workspace = group["path"]
 
     def pump():
-        # cwd 必须在这条线程里设置：工具在下一步同一线程内被调用，
+        # cwd 与记忆块都必须在这条线程里设置：模型与工具都在本线程内被调用，
         # ContextVar 才会生效；在主线程 set 对线程池无效。
         token = paths.set_cwd(workspace)
         ptoken = present.begin()
+        # 记忆一轮只拼一次：中间多步工具调用看到的是同一份背景
+        block = memory.compose(session_id, group["id"])["text"]
+        mtoken = memory.set_block(block)
         before = snapshot.take(workspace)
         try:
             # 只传本轮新消息：历史由 checkpointer 按 thread_id 自动恢复，
             # 全量重传会导致消息重复——这是多轮 Agent 最常见的坑。
-            raw = stream_events(AGENT, messages[-1:], session_id)
+            raw = stream_events(agent, messages[-1:], session_id)
             for frame in translate(raw):
                 loop.call_soon_threadsafe(q.put_nowait, frame)
         except Exception as exc:
@@ -543,6 +638,7 @@ async def _async_frames(
             ]
             present.reset(ptoken)
             paths.reset_cwd(token)
+            memory.reset_block(mtoken)
             loop.call_soon_threadsafe(q.put_nowait, None)
 
     asyncio.create_task(asyncio.to_thread(pump))

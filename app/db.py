@@ -91,6 +91,16 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT NOT NULL
 );
 
+-- 会话级记忆（用户备注）。全局/组内记忆是磁盘上的 .md 文件，用户能直接编辑、
+-- 能进 git；只有"单次对话"这种绑在数据库行上的东西才落库。
+CREATE TABLE IF NOT EXISTS memories (
+    scope      TEXT NOT NULL,
+    ref        TEXT NOT NULL,
+    text       TEXT NOT NULL,
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (scope, ref)
+);
+
 CREATE TABLE IF NOT EXISTS automations (
     id            TEXT PRIMARY KEY,
     name          TEXT NOT NULL,
@@ -638,6 +648,35 @@ def load_settings() -> dict[str, Any]:
         except ValueError:
             continue
     return out
+
+
+# ---------------- 记忆（会话级备注） ----------------
+
+def get_memory(scope: str, ref: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT text, updated_at FROM memories WHERE scope = ? AND ref = ?",
+            (scope, ref),
+        ).fetchone()
+    if not row:
+        return None
+    return {"text": row["text"], "updatedAt": int(row["updated_at"] * 1000)}
+
+
+def set_memory(scope: str, ref: str, text: str) -> dict[str, Any]:
+    now = time.time()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO memories (scope, ref, text, updated_at) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(scope, ref) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at",
+            (scope, ref, text, now),
+        )
+    return {"text": text, "updatedAt": int(now * 1000)}
+
+
+def delete_memory(scope: str, ref: str) -> None:
+    with connect() as conn:
+        conn.execute("DELETE FROM memories WHERE scope = ? AND ref = ?", (scope, ref))
 
 
 # ---------------- 自动化（定时任务） ----------------

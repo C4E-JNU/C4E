@@ -65,7 +65,9 @@ docker compose up --build -d
 
 ```
 app/
-  config.py        pydantic-settings 配置（含上下文预算）
+  config.py        pydantic-settings 配置（环境变量 / 初始值）
+  settings_store.py 运行时参数中心：schema + 默认值 + 类型校验 + 存 SQLite
+  memory.py        三层记忆：全局 / 组内（.c4e/MEMORY.md）/ 会话备注 + 注入块
   paths.py         分组目录、会话级 cwd（ContextVar）
   db.py            分组 / 会话 / 设置 / 自动化 + 事件表 + 运行中登记
   events.py        会话事件日志（唯一真相）+ 消息派生 + 产物汇总 + 老数据迁移
@@ -93,12 +95,12 @@ web/
     FileModal.tsx      文件悬浮窗（行号 gutter、分段读取）
     SearchPalette.tsx  任务搜索
     AutomationPage.tsx 定时任务管理
-    SettingsPage.tsx   全屏设置（三组 18 分区，服务端持久化）
+    SettingsPage.tsx   全屏设置：18 分区 + schema 驱动的参数控件 + 三层记忆编辑器
     zcode/             从 ZCode 逐字复制的 ai-elements 与 ui 原语 + shims
     affectui/          ToolCallCard 等（MIT；当前对话已改用 ToolCard，保留作审批面板备用）
   THIRD_PARTY_NOTICES.md  开源组件版权声明
 tests/
-  test_api.py      20 项：端点、事件派生、续传、产物双源、归档保护、双校验、置顶序、落盘
+  test_api.py      25 项：端点、事件派生、续传、产物双源、归档保护、双校验、置顶序、落盘、参数与记忆
 Dockerfile / docker-compose.yml / web/Dockerfile
 workspace/          默认工作区（分组目录建在它下面）
 ```
@@ -108,24 +110,25 @@ workspace/          默认工作区（分组目录建在它下面）
 1. **事件日志是唯一真相**（`app/events.py`）：每轮追加 `turn/start → assistant/start → part/* → tool/* → present → turn/diff → turn/end`，消息由 `derive_messages()` 派生，不再"写一份 messages 再录一份帧"。老 `messages` 表只作为迁移来源与兜底读，启动时无损转成事件（本地 6 个历史会话迁移后消息数逐一核对一致）。
 2. **断点续传**：`GET /api/sessions/{id}/events?since=lastSeq`。流被中断时 `finally` 仍会把已收到的部分落库，前端"同步服务端进度"重新挂载即可看到半截回答与已完成的工具调用，而不是重来。
 3. **工具按渲染意图分发**（`app/tools.py` 的 `TOOL_SPEC` → `GET /api/tools`）：六类意图 `generic/terminal/diff/search/read/web`，前端一套 `ToolCard` 覆盖全部工具，不再"一个工具一个 renderer"，也不再把工具名到中文名的映射硬编码在前端。
-4. **上下文三件套**：`context.py` 计量（CJK≈1 token/字）→ 单结果超 900 tokens 落盘 `.spill/`（回传首尾 + 路径，全文可 `files_read` 续读）→ 超过预算 80% 由 `SummarizationMiddleware` 把较早历史压成摘要（保留最近 20 条）。页脚实时显示 `已用 / 预算`。
-5. **产物双源**：工具通过 `present.declare()` 声明产出（右侧标"本轮产出"），`snapshot.py` 在轮次前后比对目录指纹得到客观改动（标"新建/已修改"）；声明优先于 diff，删除的文件不算产物。`.spill` 不参与快照，避免中间结果污染产物列表。
-6. **分组 = 项目文件夹，且有三条硬语义**：`group_id` 必须存在且会话 `workspace` 必须等于分组目录（启动时自愈，`/api/status` 的 `integrity` 恒为空）；置顶是全局有序集 `pin_order` 而非布尔；归档前查 `running_turns`，正在生成的任务返回 409，必须显式 `force` 才能归档。
-7. **多轮靠 checkpointer**：只传本轮新消息，`thread_id = session_id` 自动恢复历史——全量重传会导致消息重复。
-8. **数据层单一 SQLite**：WAL 模式，零外部服务、重启不丢会话。50 人规模单库够用，不做多后端切换——多后端是框架能力，不是产品功能。
-9. **容器化是主流基线**：Dockerfile + compose 编排前后端；SQLite 的 `.db/-wal/-shm` 同一个命名卷，工作区单独 bind mount，不引入额外服务。
+4. **上下文不是魔数**：预算、压缩方式（摘要 / 清理旧工具结果 / 关闭）、触发比、保留条数、送摘要上限、落盘阈值与首尾行数，全部来自 `settings_store.py`。`GET /api/settings/schema` 把参数清单（类型/范围/单位/说明）交给前端渲染——后端加参数，设置页自动多一行。`agent.py` 按参数指纹重建 agent（checkpointer 是进程级单例，重建不丢会话）。
+5. **三层记忆，可读可改可关**：全局 `data/memory/GLOBAL.md`、组内 `<分组目录>/.c4e/MEMORY.md`、会话备注（`memories` 表）。注入走 `dynamic_prompt`，一轮只拼一次；空层不占位；每层可单独关闭注入。组内记忆每轮结束自动追加一行「时间 · 诉求 → 产出」，不额外调模型、不花 token，也可以手改。
+6. **产物双源**：工具通过 `present.declare()` 声明产出（右侧标"本轮产出"），`snapshot.py` 在轮次前后比对目录指纹得到客观改动（标"新建/已修改"）；声明优先于 diff，删除的文件不算产物。`.spill` 与 `.c4e` 都是点目录，不参与快照、不出现在文件树。
+7. **分组 = 项目文件夹，且有三条硬语义**：`group_id` 必须存在且会话 `workspace` 必须等于分组目录（启动时自愈，`/api/status` 的 `integrity` 恒为空）；置顶是全局有序集 `pin_order` 而非布尔；归档前查 `running_turns`，正在生成的任务返回 409，必须显式 `force` 才能归档。
+8. **多轮靠 checkpointer**：只传本轮新消息，`thread_id = session_id` 自动恢复历史——全量重传会导致消息重复。
+9. **数据层单一 SQLite**：WAL 模式，零外部服务、重启不丢会话。50 人规模单库够用，不做多后端切换——多后端是框架能力，不是产品功能。
+10. **容器化是主流基线**：Dockerfile + compose 编排前后端；SQLite 的 `.db/-wal/-shm` 同一个命名卷，工作区单独 bind mount，不引入额外服务。
 
 ## 当前能力边界
 
-已落地：7 个工具 + 意图化工具卡、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、产物双源、上下文计量与压缩、定时任务、全屏设置与服务端持久化、文件悬浮窗、容器化部署。
+已落地：7 个工具 + 意图化工具卡、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、产物双源、三层记忆与全参数上下文配置、定时任务、全屏设置与服务端持久化、文件悬浮窗、容器化部署。
 
 尚未落地（均为主流 Agent 标配，按优先级）：MCP 客户端与插件市场（需把 `tools/list` 并进 LangGraph 工具集）、审批与沙箱（DSH 的 `allowed-once` 语义）、子智能体面板、终端 PTY、消息级操作（重试/编辑/队列）。
 
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 20 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 25 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 
-覆盖：健康/状态/CORS、会话 CRUD、分组生命周期、事件派生顺序、按 seq 增量续传、产物双源合并、运行中归档 409、分组-目录双校验自愈、全局置顶序、大结果落盘与快照隔离。真实模型链路用 `POST /api/chat` 手动端到端验证（本轮验证：写文件 → 登记产出 → 事件九类齐全 → 产物标"本轮产出"）。
+覆盖：健康/状态/CORS、会话 CRUD、分组生命周期、事件派生顺序、按 seq 增量续传、产物双源合并、运行中归档 409、分组-目录双校验自愈、全局置顶序、大结果落盘与快照隔离、参数 schema 与越界钳制、三层记忆注入与开关、记忆截断、组内进度自动记录、预算/触发点/落盘参数生效。真实模型链路用 `POST /api/chat` 手动端到端验证（本轮验证：全局记忆写「名字是 M1N1」→ 模型自称 M1N1，证明注入生效；组内记忆在轮次结束后自动追加一行）。

@@ -285,6 +285,7 @@ def turns(session_id: str, limit: int = 20) -> list[dict[str, Any]]:
         if ev["type"] in (TURN_START,):
             row["text"] = (ev["payload"].get("text") or "")[:200]
             row["startSeq"] = ev["seq"]
+            row["at"] = ev["at"]
         elif ev["type"] in (PART_TEXT, PART_REASONING, TOOL_CALL):
             row["parts"] += 1
         elif ev["type"] == TURN_DIFF:

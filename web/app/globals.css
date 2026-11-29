@@ -2005,3 +2005,148 @@ button { cursor: pointer; color: inherit; border: none; background: transparent;
 .chat-error { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
 .chat-error .zc-btn { flex: none; }
 .sb-empty-sub { display: block; margin-top: 2px; font-size: 11px; color: var(--color-foreground-subtlest); }
+
+/* ============================================================
+   记忆与上下文：三层记忆编辑器 + schema 驱动参数控件
+   原则：参数值必须"看得见、改得动"，所以滑块旁永远有精确数字框；
+   记忆必须是可编辑文本，不是只读的黑盒
+   ============================================================ */
+.mem-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 10px 0 4px;
+  border-bottom: 1px solid var(--color-border);
+}
+.mem-tab {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 4px;
+  font-size: var(--fs-sm);
+  color: var(--color-foreground-subtle);
+}
+.mem-tab:hover { background: var(--color-hover); }
+.mem-tab.on { background: var(--color-selected); color: var(--color-foreground); }
+.mem-tab small { font-size: 10.5px; color: var(--color-foreground-subtlest); }
+.mem-context { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 0 6px; }
+.mem-hint { font-size: 11.5px; line-height: 1.6; color: var(--color-foreground-subtlest); }
+.mem-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 0;
+  font-size: 11.5px;
+  color: var(--color-foreground-subtle);
+}
+.mem-meta .zc-code { font-size: 10.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mem-editor {
+  display: block;
+  width: 100%;
+  min-height: 210px;
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--color-input-border);
+  border-radius: 6px;
+  background: var(--color-input);
+  color: var(--color-foreground);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.7;
+  resize: vertical;
+  outline: none;
+}
+.mem-editor:focus { border-color: var(--color-input-border-focused); }
+.mem-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0 12px; }
+.mem-grow { flex: 1; }
+.mem-switch { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--color-foreground-subtle); }
+.mem-preview {
+  margin: 8px 0 12px;
+  padding: 12px;
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  background: var(--color-surface);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--color-foreground-subtle);
+}
+.mem-auto { list-style: none; margin: 8px 0; padding: 0; }
+.mem-auto li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 7px 0;
+  border-bottom: 1px dashed var(--color-border);
+  font-size: 12px;
+}
+.mem-auto li:last-child { border-bottom: none; }
+.ma-time { flex: none; width: 84px; font-family: var(--font-mono); font-size: 10.5px; color: var(--color-foreground-subtlest); }
+.ma-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ma-files { flex: none; font-size: 10.5px; color: var(--color-foreground-subtlest); }
+
+/* 上下文占用行（设置页里复用对话页的进度条） */
+.ctx-bar[role="button"] { cursor: pointer; }
+.ctx-bar[role="button"]:hover { color: var(--color-foreground); }
+.ctx-line { display: flex; align-items: center; gap: 10px; padding: 12px 0 4px; font-size: 11.5px; color: var(--color-foreground-subtle); }
+.ctx-line .ctx-track { width: 160px; }
+.ctx-mem { color: var(--color-foreground-subtlest); }
+
+/* 参数控件：滑块 + 精确数字框 + 单位 */
+.param-num { display: flex; align-items: center; gap: 8px; }
+.param-num input[type="range"] {
+  width: 132px;
+  height: 3px;
+  accent-color: var(--color-primary);
+  cursor: pointer;
+}
+.param-input {
+  width: 76px;
+  padding: 3px 6px;
+  border: 1px solid var(--color-input-border);
+  border-radius: 4px;
+  background: var(--color-input);
+  color: var(--color-foreground);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-align: right;
+  outline: none;
+}
+.param-input:focus { border-color: var(--color-input-border-focused); }
+.param-unit { font-size: 10.5px; color: var(--color-foreground-subtlest); }
+.param-text {
+  width: 460px;
+  max-width: 46vw;
+  height: 92px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-input-border);
+  border-radius: 6px;
+  background: var(--color-input);
+  color: var(--color-foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.6;
+  resize: vertical;
+  outline: none;
+}
+.param-text:focus { border-color: var(--color-input-border-focused); }
+.zc-row:has(.param-text) { align-items: flex-start; }
+.param-advanced { margin: 4px 0 12px; }
+.param-advanced summary {
+  cursor: pointer;
+  padding: 8px 0;
+  font-size: 11.5px;
+  color: var(--color-foreground-subtle);
+}
+.param-advanced summary:hover { color: var(--color-foreground); }
+
+/* 个性化：注入顺序说明（让人一眼看懂提示词是拼出来的，不是魔法） */
+.mem-order { margin: 10px 0; padding-left: 18px; }
+.mem-order li { padding: 6px 0; font-size: 12px; line-height: 1.5; }
+.mem-order b { display: inline-block; min-width: 96px; font-weight: 500; }
+.mem-order span { color: var(--color-foreground-subtlest); }

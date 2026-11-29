@@ -319,3 +319,132 @@ def test_spill_keeps_full_text_on_disk(monkeypatch, tmp_path):
         assert not any(".spill" in p for p in snapshot.take(tmp_path))
     finally:
         reset_cwd(token)
+
+
+def test_settings_schema_and_clamp(monkeypatch, tmp_path):
+    """设置页由 schema 驱动：键集合一致，越界/非法值被钳制而不是写坏内核。"""
+    from app import db
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "sqlite_path", str(tmp_path / "params.sqlite"))
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path / "data"))
+    db.init_db()
+
+    d = client.get("/api/settings/schema").json()
+    keys = {i["key"] for i in d["schema"]}
+    assert {"mem.global", "mem.maxChars", "ctx.budget", "ctx.strategy", "ctx.compactAt", "ctx.spill"} <= keys
+    assert keys == set(d["values"])
+
+    # 三项界外值：数字钳制到 0.95、非法枚举退回默认、布尔按语义转
+    saved = client.put(
+        "/api/settings",
+        json={"settings": {"ctx.compactAt": 5, "ctx.strategy": "nope", "ctx.spill": "false"}},
+    ).json()["values"]
+    assert saved["ctx.compactAt"] == 0.95
+    assert saved["ctx.strategy"] == "summary"
+    assert saved["ctx.spill"] is False
+
+
+def test_three_layer_memory_injection(monkeypatch, tmp_path):
+    """全局/组内/会话三层都能写、能读、能注入，关掉某一层就不再出现。"""
+    from app import db
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "sqlite_path", str(tmp_path / "mem.sqlite"))
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path / "data"))
+    monkeypatch.setattr(settings, "workspace", str(tmp_path / "ws"))
+    db.init_db()
+
+    g = client.post("/api/groups", json={"name": "记忆组"}).json()
+    s = client.post("/api/sessions", json={"groupId": g["id"], "title": "记忆会话"}).json()
+
+    assert client.put("/api/memory", json={"scope": "global", "ref": "", "text": "回复用中文"}).json()["ok"]
+    assert client.put("/api/memory", json={"scope": "group", "ref": g["id"], "text": "结论：A 方案更好"}).json()["ok"]
+    assert client.put("/api/memory", json={"scope": "session", "ref": s["id"], "text": "下一步跑对照实验"}).json()["ok"]
+
+    # 组内记忆落在分组目录里：跟着项目走，不是藏在库里
+    memo = tmp_path / "ws" / "记忆组" / ".c4e" / "MEMORY.md"
+    assert memo.read_text(encoding="utf-8").strip() == "结论：A 方案更好"
+
+    d = client.get("/api/memory", params={"sessionId": s["id"]}).json()
+    assert [layer["chars"] > 0 for layer in d["layers"]] == [True, True, True]
+    assert "回复用中文" in d["effective"]["text"]
+    assert "结论：A 方案更好" in d["effective"]["text"]
+    assert "下一步跑对照实验" in d["effective"]["text"]
+    assert d["effective"]["tokens"] > 0
+
+    # 关掉组内注入：只影响注入，不删文件
+    client.put("/api/settings", json={"settings": {"mem.group": False}})
+    off = client.get("/api/memory", params={"sessionId": s["id"]}).json()
+    assert "结论：A 方案更好" not in off["effective"]["text"]
+    assert memo.exists()
+
+    # 删掉这一层：文件内容清空，注入块也不再有
+    assert client.delete("/api/memory", params={"scope": "group", "ref": g["id"]}).json()["ok"]
+    assert memo.read_text(encoding="utf-8") == ""
+
+
+def test_memory_truncation_keeps_tail(monkeypatch, tmp_path):
+    """单层超过上限只保留尾部：记忆是追加写的，最近的更重要。"""
+    from app import db, memory
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "sqlite_path", str(tmp_path / "cut.sqlite"))
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path / "data"))
+    db.init_db()
+    db.save_settings({"mem.maxChars": 500})
+
+    body = "旧内容" * 300 + "最新的结论"
+    layer = memory.write("global", "", body)
+    assert layer["chars"] > 500
+    assert layer["truncated"] is True
+    assert layer["injected"].startswith("…（前")
+    assert layer["injected"].endswith("最新的结论")
+
+
+def test_digest_writes_group_progress_and_respects_switch(monkeypatch, tmp_path):
+    """每轮结束往组内记忆追加一行；关掉开关就不写。"""
+    from app import db, memory
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "sqlite_path", str(tmp_path / "digest.sqlite"))
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path / "data"))
+    db.init_db()
+    group = {"id": "g1", "name": "进度组", "path": str(tmp_path / "proj")}
+
+    line = memory.digest_turn(group, "画一张趋势图", [{"path": "out/trend.png"}], "ok")
+    assert line and "画一张趋势图" in line and "trend.png" in line
+    text = (tmp_path / "proj" / ".c4e" / "MEMORY.md").read_text(encoding="utf-8")
+    assert text.startswith("# 组内记忆") and "trend.png" in text
+
+    db.save_settings({"mem.autoGroup": False})
+    assert memory.digest_turn(group, "不该被记下来", [], "ok") is None
+    assert "不该被记下来" not in (tmp_path / "proj" / ".c4e" / "MEMORY.md").read_text(encoding="utf-8")
+
+
+def test_context_params_control_trigger_and_spill(monkeypatch, tmp_path):
+    """预算/触发比/落盘阈值/首尾行数都真的生效，不生效的开关就是假开关。"""
+    from app import context, db
+    from app.config import settings
+    from app.paths import reset_cwd, set_cwd
+
+    monkeypatch.setattr(settings, "sqlite_path", str(tmp_path / "ctx.sqlite"))
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path / "data"))
+    db.init_db()
+    db.save_settings({"ctx.budget": 20000, "ctx.compactAt": 0.5})
+    assert context.budget() == 20000
+    assert context.trigger_tokens() == 10000
+
+    token = set_cwd(tmp_path)
+    try:
+        big = "\n".join(f"row {i}" for i in range(2000))
+        db.save_settings({"ctx.spillTokens": 200, "ctx.spillHead": 4, "ctx.spillTail": 0})
+        out = context.spill("custom", big)
+        assert "已落盘" in out
+        assert out.count("\n") < 12  # 只回传 4 行首部，没有尾部
+
+        db.save_settings({"ctx.spill": False})
+        off = context.spill("custom", big)
+        assert "落盘已关闭" in off and "已落盘" not in off
+    finally:
+        reset_cwd(token)

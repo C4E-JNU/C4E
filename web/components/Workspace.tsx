@@ -251,6 +251,11 @@ export default function Workspace({ onBack }: Props) {
           <div className="ws-head-right">
             <button className="icon-btn" title="搜索（Ctrl+K）" onClick={() => setSearchOpen(true)}>⌕</button>
             <button
+              className="icon-btn"
+              title="记忆与上下文"
+              onClick={() => openSettings("memory")}
+            >◈</button>
+            <button
               className={`icon-btn${sidePaneOpen ? " on" : ""}`}
               title="产物面板"
               onClick={() => setSidePaneOpen((v) => !v)}
@@ -276,6 +281,7 @@ export default function Workspace({ onBack }: Props) {
                 context={ctxInfo}
                 onOpenFile={(path) => setOpenFile({ path, root: fileRoot })}
                 onFirstMessage={(text) => touch(activeId, text.slice(0, 40))}
+                onOpenContext={() => openSettings("context")}
                 onResync={resyncProgress}
                 onTurnEnd={() => {
                   void refresh();
@@ -356,6 +362,9 @@ export default function Workspace({ onBack }: Props) {
         onClose={() => setSettingsOpen(false)}
         onToast={showToast}
         status={status}
+        groups={groups}
+        sessions={sessions}
+        activeSessionId={activeId}
       />
       {toast && <div className="toast">{toast}</div>}
     </div>

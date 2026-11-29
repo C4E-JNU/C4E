@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_SETTINGS, loadSettings, type Settings } from "./SettingsModal";
 import { API_URL } from "./api";
+import type { ContextInfo, MemoryData, MemoryLayer, ParamSpec } from "./api";
+import type { GroupMeta, SessionMeta } from "./useSessions";
 
 export type SettingsSection =
   | "general" | "appearance" | "models" | "browser" | "computer" | "remote" | "shortcuts"
-  | "personalization" | "behavior" | "memory" | "subagents" | "plugins" | "mcp" | "skills" | "commands" | "hooks"
+  | "personalization" | "behavior" | "memory" | "context" | "subagents" | "plugins" | "mcp"
+  | "skills" | "commands" | "hooks"
   | "index" | "usage";
 
 type Item = { id: SettingsSection; label: string; icon: string; desc: string; group: string };
@@ -22,7 +25,8 @@ export const SETTINGS_ITEMS: Item[] = [
 
   { id: "personalization", label: "个性化", icon: "✦", desc: "助手风格与自定义指令", group: "Agent 能力" },
   { id: "behavior", label: "行为与工具", icon: "⚒", desc: "工具策略、提问与思考展示", group: "Agent 能力" },
-  { id: "memory", label: "记忆", icon: "◈", desc: "工作区记忆与归档", group: "Agent 能力" },
+  { id: "memory", label: "记忆", icon: "◈", desc: "全局 / 组内 / 单次对话三层记忆，可读可改", group: "Agent 能力" },
+  { id: "context", label: "上下文与压缩", icon: "◫", desc: "窗口预算、压缩方式、大结果落盘", group: "Agent 能力" },
   { id: "subagents", label: "子智能体", icon: "⧉", desc: "子智能体模型与工具权限", group: "Agent 能力" },
   { id: "plugins", label: "插件", icon: "▦", desc: "已安装插件与市场源", group: "Agent 能力" },
   { id: "mcp", label: "MCP 服务器", icon: "▤", desc: "MCP 连接与工具发现", group: "Agent 能力" },
@@ -66,21 +70,55 @@ type Props = {
   onClose: () => void;
   onToast: (msg: string) => void;
   status?: { model?: string; ready?: boolean; storage?: string; tools?: string[]; usage?: Record<string, number> };
+  groups?: GroupMeta[];
+  sessions?: SessionMeta[];
+  activeSessionId?: string | null;
+};
+
+const SCOPE_LABEL: Record<MemoryLayer["scope"], string> = {
+  global: "全局记忆",
+  group: "组内记忆",
+  session: "单次对话",
 };
 
 /** 设置页：全屏覆盖、左侧 264px 三组导航、右侧卡片行（对齐 ZCode settings-sidebar-layout.md） */
-export default function SettingsPage({ open, initial, onClose, onToast, status }: Props) {
+export default function SettingsPage({
+  open, initial, onClose, onToast, status, groups = [], sessions = [], activeSessionId,
+}: Props) {
   const [s, setS] = useState<Ext>(DEFAULTS);
   const [section, setSection] = useState<SettingsSection>("general");
   const [q, setQ] = useState("");
   const [recent, setRecent] = useState<SettingsSection[]>([]);
   const contentRef = useRef<HTMLDivElement>(null);
 
+  // 运行时参数（记忆/上下文/模型）：唯一真相在服务端，schema 驱动渲染
+  const [schema, setSchema] = useState<ParamSpec[]>([]);
+  const [params, setParams] = useState<Record<string, unknown>>({});
+
+  // 三层记忆
+  const [mem, setMem] = useState<MemoryData | null>(null);
+  const [scope, setScope] = useState<MemoryLayer["scope"]>("global");
+  const [gid, setGid] = useState("");
+  const [sid, setSid] = useState("");
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
+  const [ctxInfo, setCtxInfo] = useState<ContextInfo | null>(null);
+
   useEffect(() => {
     if (!open) return;
     setS(loadExt());
     const target = (initial as SettingsSection) || "general";
     if (SETTINGS_ITEMS.some((i) => i.id === target)) setSection(target);
+
+    // 运行参数：值和 schema 一起拿，前端不猜范围
+    fetch(API_URL.settingsSchema, { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d: { schema?: ParamSpec[]; values?: Record<string, unknown> }) => {
+        setSchema(d.schema ?? []);
+        setParams(d.values ?? {});
+      })
+      .catch(() => {});
 
     // 本地缓存先渲染，再从服务端拉一次：设置属于账号级偏好，换设备也该在
     fetch(API_URL.settings, { cache: "no-store" })
@@ -96,6 +134,46 @@ export default function SettingsPage({ open, initial, onClose, onToast, status }
       })
       .catch(() => {});
   }, [open, initial]);
+
+  // 默认选中当前任务 / 它的分组：打开记忆页直接看到"我现在这段对话"的记忆
+  useEffect(() => {
+    if (!open) return;
+    setSid((prev) => prev || activeSessionId || sessions[0]?.id || "");
+    setGid((prev) => {
+      if (prev) return prev;
+      const g = sessions.find((x) => x.id === activeSessionId)?.groupId;
+      return g || groups[0]?.id || "";
+    });
+  }, [open, activeSessionId, sessions, groups]);
+
+  const loadMemory = useCallback(async () => {
+    try {
+      const d = await fetch(API_URL.memory(sid || undefined, gid || undefined), { cache: "no-store" })
+        .then((r) => r.json());
+      setMem(d as MemoryData);
+    } catch {
+      setMem(null);
+    }
+  }, [sid, gid]);
+
+  useEffect(() => {
+    // 记忆数据在「个性化」的注入顺序里也要用，所以打开设置就拉，不只记忆页
+    if (open) void loadMemory();
+  }, [open, loadMemory]);
+
+  useEffect(() => {
+    if (!open || section !== "context" || !sid) return;
+    fetch(API_URL.context(sid), { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => setCtxInfo(d as ContextInfo))
+      .catch(() => setCtxInfo(null));
+  }, [open, section, sid, params["ctx.budget"], params["ctx.compactAt"]]);
+
+  // 切换层/切换分组或会话后，编辑框换成那一层的内容
+  useEffect(() => {
+    const l = mem?.layers?.find((x) => x.scope === scope);
+    setDraft(l?.text ?? "");
+  }, [mem, scope]);
 
   useEffect(() => {
     if (!open) return;
@@ -118,6 +196,51 @@ export default function SettingsPage({ open, initial, onClose, onToast, status }
     }).catch(() => {});
   }
 
+  /** 参数改动：服务端校验 + 钳制后回传全量，界面立即显示"真实生效值" */
+  async function saveParam(key: string, value: unknown) {
+    setParams((p) => ({ ...p, [key]: value }));
+    try {
+      const d = await fetch(API_URL.settings, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settings: { [key]: value } }),
+      }).then((r) => r.json() as Promise<{ values?: Record<string, unknown> }>);
+      if (d.values) setParams(d.values);
+      onToast("已保存，下一轮生效");
+    } catch {
+      onToast("保存失败，请检查内核是否在线");
+    }
+  }
+
+  async function saveLayer(text?: string) {
+    const ref = scope === "global" ? "" : scope === "group" ? gid : sid;
+    if (scope === "group" && !gid) return onToast("先在下面选一个分组");
+    if (scope === "session" && !sid) return onToast("先打开或选一个任务");
+    setSaving(true);
+    try {
+      const r = await fetch(API_URL.memorySave, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scope, ref, text: text ?? draft }),
+      });
+      if (!r.ok) throw new Error(String(r.status));
+      await loadMemory();
+      onToast("记忆已保存，下一轮对话生效");
+    } catch {
+      onToast("保存失败");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function clearLayer() {
+    const ref = scope === "global" ? "" : scope === "group" ? gid : sid;
+    if (!window.confirm(`清空${SCOPE_LABEL[scope]}？内容会立即从注入块里消失。`)) return;
+    await fetch(`${API_URL.memorySave}?scope=${scope}&ref=${encodeURIComponent(ref)}`, { method: "DELETE" });
+    await loadMemory();
+    onToast("已清空");
+  }
+
   function go(id: SettingsSection) {
     setSection(id);
     setRecent((prev) => [id, ...prev.filter((x) => x !== id)].slice(0, 4));
@@ -130,8 +253,9 @@ export default function SettingsPage({ open, initial, onClose, onToast, status }
     return SETTINGS_ITEMS.filter((i) => (i.label + i.desc + i.group).toLowerCase().includes(k));
   }, [q]);
 
-  const groups = ["基础设置", "Agent 能力", "数据与统计"];
+  const groupsBy = (name: string) => SETTINGS_ITEMS.filter((i) => i.group === name);
   const current = SETTINGS_ITEMS.find((i) => i.id === section);
+  const layerOf = (sc: MemoryLayer["scope"]) => mem?.layers?.find((x) => x.scope === sc);
 
   if (!open) return null;
 
@@ -161,10 +285,10 @@ export default function SettingsPage({ open, initial, onClose, onToast, status }
               ))}
             </div>
           ) : (
-            groups.map((g) => (
+            ["基础设置", "Agent 能力", "数据与统计"].map((g) => (
               <div key={g} className="sn-group">
                 <div className="sn-group-title">{g}</div>
-                {SETTINGS_ITEMS.filter((i) => i.group === g).map((i) => (
+                {groupsBy(g).map((i) => (
                   <button key={i.id} className={`sn-item${i.id === section ? " on" : ""}`} onClick={() => go(i.id)}>
                     <span className="sn-ico">{i.icon}</span>
                     <span className="sn-label">{i.label}</span>
@@ -242,23 +366,206 @@ export default function SettingsPage({ open, initial, onClose, onToast, status }
           )}
 
           {section === "models" && (
-            <Card title="模型供应商">
-              <Row label="DeepSeek" desc="OpenAI 兼容接口 · 当前默认">
-                <span className={`zc-badge${status?.ready ? " ok" : ""}`}>{status?.ready ? "已连接" : "未配置密钥"}</span>
-              </Row>
-              <Row label="默认模型" desc="新任务使用的模型">
-                <select className="zc-select" value={s.model} onChange={(e) => patch({ model: e.target.value })}>
-                  <option value="deepseek-chat">deepseek-chat</option>
-                  <option value="deepseek-reasoner">deepseek-reasoner</option>
-                </select>
-              </Row>
-              <Row label="上下文窗口" desc="超出后触发压缩">
-                <span className="zc-muted">128K</span>
-              </Row>
-              <Row label="添加供应商" desc="OpenAI 兼容 / Anthropic 兼容">
-                <button className="zc-btn" onClick={() => onToast("供应商表单待接入")}>添加</button>
-              </Row>
-            </Card>
+            <>
+              <Card title="模型供应商">
+                <Row label="DeepSeek" desc="OpenAI 兼容接口 · 当前默认">
+                  <span className={`zc-badge${status?.ready ? " ok" : ""}`}>{status?.ready ? "已连接" : "未配置密钥"}</span>
+                </Row>
+                <Row label="上下文窗口" desc="在「上下文与压缩」里可调预算；这里跟随模型默认">
+                  <code className="zc-code">{String(params["ctx.budget"] ?? 64000)} tokens</code>
+                </Row>
+                <Row label="添加供应商" desc="OpenAI 兼容 / Anthropic 兼容">
+                  <button className="zc-btn" onClick={() => onToast("供应商表单待接入")}>添加</button>
+                </Row>
+              </Card>
+              <Card title="采样参数">
+                <ParamRows items={schema.filter((i) => i.group === "model")} values={params} onChange={saveParam} />
+              </Card>
+            </>
+          )}
+
+          {section === "memory" && (
+            <>
+              <Card title="三层记忆">
+                <div className="mem-tabs">
+                  {(["global", "group", "session"] as MemoryLayer["scope"][]).map((sc) => (
+                    <button key={sc} className={`mem-tab${scope === sc ? " on" : ""}`} onClick={() => setScope(sc)}>
+                      {SCOPE_LABEL[sc]}
+                      <small>{layerOf(sc)?.chars ?? 0} 字</small>
+                    </button>
+                  ))}
+                </div>
+
+                <div className="mem-context">
+                  {scope === "global" && (
+                    <span className="mem-hint">跨所有分组生效。放长期偏好与硬性规则，例如「回答用中文」「不要动 .env」。</span>
+                  )}
+                  {scope === "group" && (
+                    <>
+                      <select className="zc-select" value={gid} onChange={(e) => setGid(e.target.value)}>
+                        {groups.length === 0 && <option value="">还没有分组</option>}
+                        {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+                      </select>
+                      <span className="mem-hint">只在这个分组的对话里注入；文件就在分组目录里，跟着项目走。</span>
+                    </>
+                  )}
+                  {scope === "session" && (
+                    <>
+                      <select className="zc-select" value={sid} onChange={(e) => setSid(e.target.value)}>
+                        {sessions.length === 0 && <option value="">还没有任务</option>}
+                        {sessions.map((x) => <option key={x.id} value={x.id}>{x.title}</option>)}
+                      </select>
+                      <span className="mem-hint">只属于这一次对话，切换任务不会带过去。</span>
+                    </>
+                  )}
+                </div>
+
+                <div className="mem-meta">
+                  <span>{layerOf(scope)?.chars ?? 0} 字 · {layerOf(scope)?.tokens ?? 0} tokens</span>
+                  <span>上限 {layerOf(scope)?.limit ?? 0} 字{layerOf(scope)?.truncated ? " · 已截断" : ""}</span>
+                  {layerOf(scope)?.path && <code className="zc-code">{layerOf(scope)?.path}</code>}
+                  {scope === "session" && <code className="zc-code">存于会话库</code>}
+                </div>
+
+                <textarea
+                  className="mem-editor"
+                  value={draft}
+                  spellCheck={false}
+                  placeholder={
+                    scope === "global"
+                      ? "例如：\n- 回复用简体中文，代码注释也用中文\n- 改文件前先读一遍，不要凭空重写"
+                      : scope === "group"
+                        ? "写这个项目的目标、关键结论、踩过的坑。每轮结束会自动追加一行进度，可以直接删改。"
+                        : "这一轮任务的临时备注：正在做什么、下一步计划。"
+                  }
+                  onChange={(e) => setDraft(e.target.value)}
+                />
+
+                <div className="mem-actions">
+                  <button className="zc-btn primary" disabled={saving} onClick={() => saveLayer()}>
+                    {saving ? "保存中…" : "保存记忆"}
+                  </button>
+                  <button className="zc-btn" onClick={clearLayer}>删除这一层</button>
+                  <span className="mem-grow" />
+                  <label className="mem-switch" title="关掉后这一层不进入系统提示">
+                    <Toggle
+                      on={Boolean(params[`mem.${scope}`])}
+                      onChange={(v) => saveParam(`mem.${scope}`, v)}
+                    />
+                    <span>注入系统提示</span>
+                  </label>
+                </div>
+              </Card>
+
+              <Card title="本轮注入预览">
+                <div className="mem-meta">
+                  <span>{mem?.effective.tokens ?? 0} tokens · {mem?.effective.chars ?? 0} 字符</span>
+                  <button className="zc-btn" onClick={() => setShowPreview((v) => !v)}>
+                    {showPreview ? "收起" : "展开全文"}
+                  </button>
+                </div>
+                {showPreview ? (
+                  <pre className="mem-preview">{mem?.effective.text || "（三层都为空，或都被关掉了）"}</pre>
+                ) : (
+                  <div className="mem-hint">
+                    记忆拼在系统提示末尾，一轮只拼一次；拼装后的完整文本可以展开核对。
+                  </div>
+                )}
+              </Card>
+
+              {scope === "session" && (
+                <Card title="自动摘要（来自事件日志）">
+                  {(mem?.auto?.length ?? 0) === 0 && <div className="zc-empty">这一轮还没有记录。</div>}
+                  <ul className="mem-auto">
+                    {mem?.auto?.slice().reverse().map((t) => (
+                      <li key={t.turnId}>
+                        <span className="ma-time">{t.at ? new Date(t.at).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "—"}</span>
+                        <span className="ma-text">{t.text}</span>
+                        <span className="ma-files">{t.files ? `${t.files} 个文件` : "无改动"}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="mem-hint">
+                    这部分不注入上下文——原对话本来就在历史里；它用于回顾，以及压缩后对账。
+                  </div>
+                </Card>
+              )}
+
+              <Card title="自动记录">
+                <ParamRows items={schema.filter((i) => i.key === "mem.autoGroup" || i.key === "mem.maxChars")} values={params} onChange={saveParam} />
+              </Card>
+            </>
+          )}
+
+          {section === "context" && (
+            <>
+              <Card title="窗口与压缩">
+                <ParamRows
+                  items={schema.filter((i) => i.group === "context" && !i.key.startsWith("ctx.spill") && !i.advanced)}
+                  values={params}
+                  onChange={saveParam}
+                />
+                <details className="param-advanced">
+                  <summary>高级参数</summary>
+                  <ParamRows
+                    items={schema.filter((i) => i.group === "context" && !i.key.startsWith("ctx.spill") && i.advanced)}
+                    values={params}
+                    onChange={saveParam}
+                  />
+                </details>
+              </Card>
+
+              <Card title="大结果落盘">
+                <ParamRows
+                  items={schema.filter((i) => i.key.startsWith("ctx.spill"))}
+                  values={params}
+                  onChange={saveParam}
+                />
+              </Card>
+
+              <Card title="当前任务占用">
+                {!sid && <div className="zc-empty">还没有打开任务。</div>}
+                {sid && (
+                  <>
+                    <div className="ctx-line">
+                      <span className="ctx-track"><span className="ctx-fill" style={{ width: `${Math.min(100, Math.round((ctxInfo?.ratio ?? 0) * 100))}%` }} /></span>
+                      <span className="ctx-num">{ctxInfo?.tokens ?? 0} / {ctxInfo?.budget ?? 0}</span>
+                      <span className="ctx-turn">{(ctxInfo?.messages ?? 0)} 条消息</span>
+                    </div>
+                    <Row label="压缩触发点" desc="达到这个 token 数就按选定方式处理">
+                      <span className="zc-muted">{(ctxInfo?.triggerTokens ?? 0).toLocaleString()} tokens</span>
+                    </Row>
+                    <Row label="记忆占用" desc="三层记忆本轮注入的量，计入同一个预算">
+                      <span className="zc-muted">{ctxInfo?.memTokens ?? 0} tokens</span>
+                    </Row>
+                    <Row label="当前方式" desc="summary = 摘要压缩；clear = 清理旧工具结果；off = 不压缩">
+                      <span className="zc-muted">{ctxInfo?.strategy ?? String(params["ctx.strategy"] ?? "summary")}</span>
+                    </Row>
+                  </>
+                )}
+              </Card>
+            </>
+          )}
+
+          {section === "personalization" && (
+            <>
+              <Card title="自定义指令">
+                <ParamRows items={schema.filter((i) => i.group === "prompt")} values={params} onChange={saveParam} />
+                <div className="mem-hint">
+                  拼装顺序：基础系统提示 → 这里的追加指令 → 三层记忆。冲突时以用户当前消息为准。
+                </div>
+              </Card>
+              <Card title="当前生效的注入顺序">
+                <ol className="mem-order">
+                  <li><b>系统角色</b><span>内置提示：调用工具后基于真实结果回答，不编造。</span></li>
+                  <li><b>追加指令</b><span>{String(params["prompt.append"] || "").trim() ? "已设置，见上" : "未设置"}</span></li>
+                  <li><b>全局记忆</b><span>{layerOf("global")?.tokens ?? 0} tokens · {params["mem.global"] ? "注入中" : "已关闭"}</span></li>
+                  <li><b>组内记忆</b><span>{layerOf("group")?.tokens ?? 0} tokens · {params["mem.group"] ? "注入中" : "已关闭"}</span></li>
+                  <li><b>本次对话记忆</b><span>{layerOf("session")?.tokens ?? 0} tokens · {params["mem.session"] ? "注入中" : "已关闭"}</span></li>
+                </ol>
+                <div className="mem-hint">打开「记忆」页可以逐层编辑，并预览拼好的完整文本。</div>
+              </Card>
+            </>
           )}
 
           {section === "behavior" && (
@@ -280,27 +587,13 @@ export default function SettingsPage({ open, initial, onClose, onToast, status }
             </Card>
           )}
 
-          {section === "memory" && (
-            <Card title="记忆">
-              <Row label="启用记忆" desc="从历史会话提取长期记忆">
-                <Toggle on={s.memory} onChange={(v) => patch({ memory: v })} />
-              </Row>
-              <Row label="记忆文件" desc="工作区级 MEMORY.md">
-                <code className="zc-code">.workbuddy/memory/</code>
-              </Row>
-              <Row label="归档" desc="清理过期的每日日志">
-                <button className="zc-btn" onClick={() => onToast("归档任务待接入")}>立即归档</button>
-              </Row>
-            </Card>
-          )}
-
           {section === "subagents" && (
             <Card title="子智能体">
               <Row label="启用子智能体" desc="允许主 Agent 派生并行子任务">
                 <Toggle on={s.subagents} onChange={(v) => patch({ subagents: v })} />
               </Row>
               <Row label="默认模型" desc="子智能体继承主模型">
-                <span className="zc-muted">{s.model}</span>
+                <span className="zc-muted">{String(params["model.name"] ?? s.model)}</span>
               </Row>
               <Row label="工具权限" desc="子智能体可用工具集">
                 <span className="zc-muted">继承父级</span>
@@ -431,6 +724,117 @@ function Segmented({ value, options, onChange }: { value: string; options: [stri
       {options.map(([v, label]) => (
         <button key={v} className={value === v ? "on" : ""} onClick={() => onChange(v)}>{label}</button>
       ))}
+    </div>
+  );
+}
+
+/** schema 驱动的参数行：后端加参数，这里自动出现一行，不需要改前端 */
+function ParamRows({
+  items, values, onChange,
+}: {
+  items: ParamSpec[];
+  values: Record<string, unknown>;
+  onChange: (key: string, value: unknown) => void;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <>
+      {items.map((item) => {
+        const value = values[item.key];
+        return (
+          <Row key={item.key} label={item.label} desc={item.desc}>
+            <ParamControl item={item} value={value} onChange={(v) => onChange(item.key, v)} />
+          </Row>
+        );
+      })}
+    </>
+  );
+}
+
+function ParamControl({
+  item, value, onChange,
+}: {
+  item: ParamSpec;
+  value: unknown;
+  onChange: (v: unknown) => void;
+}) {
+  // 数字/文本用本地草稿：边输入边保存会触发服务端钳制，输入框会被弹回
+  //（比如刚敲下 "4"，服务端按最小 8000 回写，光标就跳了）
+  const [draft, setDraft] = useState<string | null>(null);
+  const timer = useRef<number | null>(null);
+  const num = Number(value ?? 0);
+  const shown = draft ?? String(num);
+
+  useEffect(() => {
+    setDraft(null);
+  }, [value]);
+
+  useEffect(() => () => { if (timer.current) window.clearTimeout(timer.current); }, []);
+
+  function later(v: number | string, delay = 500) {
+    if (timer.current) window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => onChange(v), delay);
+  }
+
+  if (item.kind === "bool") {
+    return <Toggle on={Boolean(value)} onChange={onChange} />;
+  }
+  if (item.kind === "enum") {
+    return (
+      <Segmented
+        value={String(value ?? "")}
+        options={item.options ?? []}
+        onChange={onChange}
+      />
+    );
+  }
+  if (item.kind === "text") {
+    return (
+      <textarea
+        className="param-text"
+        value={draft ?? String(value ?? "")}
+        placeholder="留空 = 使用框架默认"
+        spellCheck={false}
+        onChange={(e) => { setDraft(e.target.value); later(e.target.value, 800); }}
+        onBlur={() => { if (draft !== null) onChange(draft); }}
+      />
+    );
+  }
+  // int / float：滑块 + 数字框，两边同步；数字框失焦或回车才提交
+  const step = item.step ?? (item.kind === "int" ? 1 : 0.1);
+  return (
+    <div className="param-num">
+      <input
+        type="range"
+        min={item.min}
+        max={item.max}
+        step={step}
+        value={num}
+        onChange={(e) => {
+          const v = Number(e.target.value);
+          setDraft(String(v));
+          later(v, 260);
+        }}
+      />
+      <input
+        type="number"
+        className="param-input"
+        min={item.min}
+        max={item.max}
+        step={step}
+        value={shown}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={() => {
+          if (draft === null) return;
+          const v = Number(draft);
+          if (!Number.isNaN(v)) onChange(v);
+          setDraft(null);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+        }}
+      />
+      {item.unit && <span className="param-unit">{item.unit}</span>}
     </div>
   );
 }

@@ -28,6 +28,8 @@ type Props = {
   toolSpecs?: ToolSpec[];
   /** 上下文占用：页脚显示"还剩多少额度"，压缩触发时能解释原因 */
   context?: ContextInfo | null;
+  /** 点上下文条 → 打开设置里的「上下文与压缩」，参数全部可改 */
+  onOpenContext?: () => void;
   /** 流断了但服务端已经存了进度：重新拉一次事件派生结果 */
   onResync?: () => void;
 };
@@ -229,15 +231,18 @@ function Composer({
 /* ---------------- 主体 ---------------- */
 
 /** 上下文页脚：让"什么时候会开始忘事"变成可见的数字，而不是突然报错 */
-function ContextBar({ info, busy }: { info?: ContextInfo | null; busy: boolean }) {
+function ContextBar({ info, busy, onOpen }: { info?: ContextInfo | null; busy: boolean; onOpen?: () => void }) {
   if (!info) return null;
   const pct = Math.min(100, Math.round((info.ratio || 0) * 100));
   const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+  const trigger = info.triggerTokens ? k(info.triggerTokens) : "80%";
+  const tip = `到 ${trigger} tokens 触发压缩（${info.strategy || "summary"}）；记忆占 ${info.memTokens ?? 0}。点击调整预算与压缩方式。`;
   return (
-    <div className="ctx-bar" title="达到 80% 会自动把较早的对话压成摘要">
+    <div className="ctx-bar" title={tip} onClick={onOpen} role={onOpen ? "button" : undefined}>
       <span className="ctx-track"><span className="ctx-fill" style={{ width: `${pct}%` }} /></span>
       <span className="ctx-num">{k(info.tokens)} / {k(info.budget)}</span>
       <span className="ctx-turn">{info.messages} 条消息</span>
+      {Boolean(info.memTokens) && <span className="ctx-mem">记忆 {k(info.memTokens || 0)}</span>}
       {busy && <span className="ctx-live">生成中</span>}
     </div>
   );
@@ -252,6 +257,7 @@ export default function ChatView({
   onOpenFile,
   toolSpecs,
   context,
+  onOpenContext,
   onResync,
 }: Props) {
   const transport = useMemo(() => new DefaultChatTransport({ api: API_URL.chat }), []);
@@ -305,7 +311,7 @@ export default function ChatView({
               </button>
             ))}
           </div>
-          <ContextBar info={context} busy={busy} />
+          <ContextBar info={context} busy={busy} onOpen={onOpenContext} />
         </div>
       </div>
     );
@@ -334,7 +340,7 @@ export default function ChatView({
           )}
         </div>
       </div>
-      <ContextBar info={context} busy={busy} />
+      <ContextBar info={context} busy={busy} onOpen={onOpenContext} />
       <Composer
         value={input}
         onChange={setInput}
