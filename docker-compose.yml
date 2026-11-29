@@ -1,0 +1,40 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    env_file: .env
+    environment:
+      FW2_HOST: 0.0.0.0
+      FW2_PORT: 8000
+      FW2_SQLITE_PATH: /data/checkpoints.sqlite
+      FW2_WORKSPACE: /workspace
+      FW2_CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
+    volumes:
+      # .db / .db-wal / .db-shm 必须在同一个卷，且不能放容器可写层
+      - agent_data:/data
+      - ./workspace:/workspace
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ./web
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000/api/chat
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  agent_data:

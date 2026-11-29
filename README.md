@@ -33,6 +33,21 @@ bash start.sh    :: macOS / Linux
 
 需要有效的 `DEEPSEEK_API_KEY`（写进 `.env`）。本项目只走真实模型，不提供离线 Mock 降级。
 
+## 容器化启动（主流部署方式）
+
+生产部署用 Docker，前后端各一个镜像，不引入 Postgres / Redis 等额外服务：
+
+```bash
+cp .env.example .env      # 填入真实的 DEEPSEEK_API_KEY
+docker compose up --build -d
+```
+
+- 后端 `http://localhost:8000`，前端 `http://localhost:3000`，健康检查 `/api/health`
+- SQLite 的 `.db` / `.db-wal` / `.db-shm` 全部落在命名卷 `agent_data`，重建容器不丢会话
+- `./workspace` 挂载到容器 `/workspace`，是工具读写的工作根；源码目录不被工具污染
+- 前端浏览器直连后端 8000（CORS 白名单）；`NEXT_PUBLIC_API_URL` 是 `NEXT_PUBLIC_*` 变量，在构建时内联，换部署域名要改 `docker-compose.yml` 里 `web.build.args` 后重新 build
+- 本地一键启动与容器化共用同一套代码和配置，仅运行方式不同
+
 ## 环境变量
 
 复制 `.env.example` 为 `.env`：
@@ -61,6 +76,12 @@ web/
 tests/
   test_protocol.py 协议层单测（直接构造事件流，无模型依赖）
   test_api.py      FastAPI 基础端点测试
+Dockerfile          后端镜像（uv 锁文件 + uvicorn）
+docker-compose.yml  前后端编排 + SQLite 命名卷
+.dockerignore       后端构建排除
+web/Dockerfile      前端 standalone 多阶段镜像
+web/.dockerignore   前端构建排除
+workspace/          容器内默认工作区挂载点
 ```
 
 ## 关键设计
@@ -69,6 +90,12 @@ tests/
 2. **多轮靠 checkpointer**：只传本轮新消息，`thread_id = session_id` 自动恢复历史——全量重传会导致消息重复。
 3. **工具轨迹可见**：工具调用和结果作为独立协议帧推送，前端渲染成卡片，这是和"纯聊天框"的本质区别。
 4. **数据层单一 SQLite**：WAL 模式，零外部服务、重启不丢会话。50 人规模单库够用，不做多后端切换——多后端是框架能力，不是产品功能。
+5. **容器化是主流基线**：Dockerfile + compose 编排前后端；SQLite 的 `.db/-wal/-shm` 同一个命名卷，工作区单独 bind mount，不引入额外服务。
+
+## 当前能力边界（主流基线，尚未加特化）
+
+已落地：6 个基础工具、SQLite 多轮会话、流式协议、前后端骨架、容器化部署。
+尚未落地（后续步骤，均为主流 Agent 标配能力）：上下文压缩、摘要/工作区长期记忆、MCP 客户端、Skill 加载器、`user_id` 隔离、会话列表持久化、真异步 `astream`、前端会话切换/文件上传/设置页。
 
 ## 测试
 
