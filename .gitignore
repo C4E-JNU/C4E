@@ -10,3 +10,6 @@ web/*.tsbuildinfo
 *.log
 .DS_Store
 test/
+
+# 工具测试临时文件
+workspace/_tool_test*.txt
