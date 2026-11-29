@@ -12,6 +12,15 @@ type Props = {
   onOpenFile: (path: string) => void;
 };
 
+const NAV = [
+  { icon: "＋", label: "新建任务", action: "new" },
+  { icon: "✦", label: "助理", beta: true },
+  { icon: "⚙", label: "专家·技能·连接器" },
+  { icon: "◷", label: "定时任务" },
+  { icon: "▤", label: "资料库" },
+  { icon: "◇", label: "发现", action: "back" },
+];
+
 export default function Sidebar({
   sessionId,
   onSessionChange,
@@ -69,7 +78,7 @@ export default function Sidebar({
       <div key={n.path}>
         <button
           className="tree-row"
-          style={{ paddingLeft: 8 + depth * 14 }}
+          style={{ paddingLeft: 8 + depth * 13 }}
           onClick={() => (n.type === "dir" ? toggle(n) : onOpenFile(n.path))}
           title={n.path}
         >
@@ -83,45 +92,52 @@ export default function Sidebar({
     ));
   }
 
+  function navClick(item: (typeof NAV)[number]) {
+    if (item.action === "new") onNewSession();
+    if (item.action === "back") onBack();
+  }
+
   return (
     <aside className="sidebar">
       <div className="sidebar-head">
         <img src="/c4e-icon.png" alt="C4E" className="sidebar-logo" />
-        <div className="sidebar-brand">
-          <b>C4E Agent</b>
-          <small>fastWork v2</small>
-        </div>
-        <button className="icon-btn" onClick={onBack} title="返回主页">⌂</button>
+        <div className="sidebar-brand">C4E Agent <small>v2</small></div>
+        <button className="icon-btn" onClick={onBack} title="主页">⌂</button>
       </div>
 
-      <button className="new-btn" onClick={onNewSession}>+ 新会话</button>
-
-      <div className="sidebar-section">
-        <div className="section-title">会话</div>
-        <div className="session-list">
-          {sessions.length === 0 && <div className="empty-hint">还没有会话</div>}
-          {sessions.map((s) => (
-            <button
-              key={s.id}
-              className={`session-row${s.id === sessionId ? " active" : ""}`}
-              onClick={() => onSessionChange(s.id)}
-              title={s.id}
-            >
-              <span className="session-dot" />
-              <span className="session-title">{s.title}</span>
-            </button>
-          ))}
-        </div>
+      <div className="nav-list">
+        {NAV.map((item) => (
+          <button key={item.label} className="nav-row" onClick={() => navClick(item)}>
+            <span className="nav-ico">{item.icon}</span>
+            <span>{item.label}</span>
+            {item.beta && <span className="beta">BETA</span>}
+          </button>
+        ))}
       </div>
 
-      <div className="sidebar-section grow">
-        <div className="section-title">工作区</div>
-        <div className="tree">{renderNodes(tree, 0)}</div>
+      <div className="nav-separator" />
+      <div className="section-title">最近</div>
+      <div className="session-list">
+        {sessions.length === 0 && <div className="empty-hint">还没有会话</div>}
+        {sessions.map((s) => (
+          <button
+            key={s.id}
+            className={`session-row${s.id === sessionId ? " active" : ""}`}
+            onClick={() => onSessionChange(s.id)}
+            title={s.id}
+          >
+            <span className="session-title">{s.title}</span>
+          </button>
+        ))}
       </div>
+
+      <div className="nav-separator" />
+      <div className="section-title">工作区文件</div>
+      <div className="tree-section">{renderNodes(tree, 0)}</div>
 
       <div className="sidebar-foot">
         <span className={`dot ${ready ? "" : "off"}`} />
-        {ready ? "后端已连接" : "后端未连接"}
+        {ready ? "已连接" : "未连接"}
         <span className="foot-id">{sessionId.slice(0, 8) || "初始化中"}</span>
       </div>
     </aside>
