@@ -1,33 +1,36 @@
-"""把 SSE 帧流录成产品消息。
+"""把 SSE 帧流记成事件日志。
 
-为什么录**帧**而不是读 checkpoint：
-- 前端看到的每个字、每次工具调用都来自这条帧流；录它，库里的内容与用户当时
-  看到的**同源**，刷新后不会出现"过程消失、只剩结论"。
-- checkpoint 归内核所有（LangGraph 可能升级表结构），业务表只依赖我们自己
-  定义的 UI Message 结构，解耦。
+为什么录**帧**：前端看到的每个字、每次工具调用都来自这条帧流；录它，日志里的
+内容与用户当时看到的**同源**，刷新后不会出现"过程消失、只剩结论"。
 
-产出的 parts 结构对齐 AI SDK 的 UIMessage：
-- {"type": "text", "text": "..."}
-- {"type": "reasoning", "text": "..."}
-- {"type": "tool-<name>", "toolCallId": "...", "state": "output-available",
-   "input": {...}, "output": ...}
+与上一版的区别（重要）：
+- 上一版录成 messages 表的一行（整条消息一个 JSON）。那是一份"结果快照"，
+  没有顺序、没有轮次、不能续传，也没法表达"这一轮改了哪些文件"。
+- 这一版录成事件：turn/start → assistant/start → part/* → tool/* → present →
+  turn/diff → turn/end。每个 part 一条，seq 单调，前端可 since=seq 续传。
+
+为什么在 finally 里落库：流被用户中断、模型报错、浏览器断开，都会走 finally。
+半截回答留在日志里比消失好——用户可以接着问"继续"，而不是重来。
 """
 from __future__ import annotations
 
 import json
+import time
+import uuid
 from typing import Any
 
-from app import db
+from app import db, events
 
 
 class TurnRecorder:
-    def __init__(self, session_id: str, user_text: str) -> None:
+    def __init__(self, session_id: str, turn_id: str) -> None:
         self.session_id = session_id
-        self.user_text = (user_text or "").strip()
+        self.turn_id = turn_id
         self.parts: list[dict[str, Any]] = []
         self._text: dict[str, dict[str, Any]] = {}
         self._reasoning: dict[str, dict[str, Any]] = {}
         self._tools: dict[str, dict[str, Any]] = {}
+        self._started = time.time()
         self._committed = False
 
     # ---- 帧解析 ----
@@ -107,7 +110,13 @@ class TurnRecorder:
             return
 
     # ---- 落库 ----
-    def commit(self) -> None:
+    def commit(
+        self,
+        *,
+        status: str = "ok",
+        presented: list[dict[str, Any]] | None = None,
+        changed: list[dict[str, Any]] | None = None,
+    ) -> None:
         if self._committed:
             return
         self._committed = True
@@ -117,16 +126,62 @@ class TurnRecorder:
             p for p in self.parts
             if not (p["type"] in ("text", "reasoning") and not (p.get("text") or "").strip())
         ]
-        if not self.user_text and not assistant:
-            return
 
         try:
-            if self.user_text:
-                db.add_message(self.session_id, "user", [{"type": "text", "text": self.user_text}])
             if assistant:
-                db.add_message(self.session_id, "assistant", assistant)
-            if self.user_text:
-                db.auto_title(self.session_id, self.user_text)
+                mid = f"a_{uuid.uuid4().hex[:12]}"
+                events.append(
+                    self.session_id, self.turn_id, events.ASSISTANT_START,
+                    {"messageId": mid},
+                )
+                for i, part in enumerate(assistant):
+                    ptype = part["type"]
+                    if ptype == "text":
+                        events.append(
+                            self.session_id, self.turn_id, events.PART_TEXT,
+                            {"partId": f"{mid}_t{i}", "text": part.get("text", "")},
+                        )
+                    elif ptype == "reasoning":
+                        events.append(
+                            self.session_id, self.turn_id, events.PART_REASONING,
+                            {"partId": f"{mid}_r{i}", "text": part.get("text", "")},
+                        )
+                    elif ptype.startswith("tool-"):
+                        cid = part.get("toolCallId") or f"c_{uuid.uuid4().hex[:8]}"
+                        name = part.get("toolName") or ptype.replace("tool-", "")
+                        events.append(
+                            self.session_id, self.turn_id, events.TOOL_CALL,
+                            {
+                                "partId": f"{mid}_{cid}",
+                                "toolCallId": cid,
+                                "name": name,
+                                "input": part.get("input", {}),
+                            },
+                        )
+                        if part.get("state") in ("output-available", "output-error"):
+                            events.append(
+                                self.session_id, self.turn_id, events.TOOL_RESULT,
+                                {
+                                    "toolCallId": cid,
+                                    "output": part.get("output"),
+                                    "state": part.get("state"),
+                                    "errorText": part.get("errorText"),
+                                },
+                            )
+
+            if presented:
+                events.append(
+                    self.session_id, self.turn_id, events.PRESENT, {"items": presented}
+                )
+            if changed:
+                events.append(
+                    self.session_id, self.turn_id, events.TURN_DIFF, {"items": changed}
+                )
+
+            events.end_turn(
+                self.session_id, self.turn_id, status,
+                int((time.time() - self._started) * 1000),
+            )
             db.touch_session(self.session_id)
         except Exception:
             # 记录失败不能反过来打断对话流；前端仍拿到了完整帧

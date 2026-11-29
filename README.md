@@ -65,60 +65,67 @@ docker compose up --build -d
 
 ```
 app/
-  config.py        pydantic-settings 配置
-  tools.py         6 个 LangChain @tool 工具
-  agent.py         create_agent 工厂 + SQLite checkpointer
+  config.py        pydantic-settings 配置（含上下文预算）
+  paths.py         分组目录、会话级 cwd（ContextVar）
+  db.py            分组 / 会话 / 设置 / 自动化 + 事件表 + 运行中登记
+  events.py        会话事件日志（唯一真相）+ 消息派生 + 产物汇总 + 老数据迁移
+  context.py       token 估算、大结果落盘（.spill）、预算
+  snapshot.py      轮次前后目录指纹，算"这一轮改了什么"
+  present.py       工具声明产出物（ContextVar，不污染上下文）
+  tools.py         7 个 @tool + 渲染意图声明（TOOL_SPEC）
+  agent.py         create_agent 工厂 + SQLite checkpointer + 摘要压缩中间件
+  scheduler.py     定时任务（落库的 next_run，触发即建任务）
 api/
-  main.py          FastAPI 端点 + SSE 流式响应
+  main.py          FastAPI 端点 + SSE 流式响应 + 事件落库
+  recorder.py      SSE 帧 → 事件（turn/start → part/* → present → turn/diff → turn/end）
   stream_protocol.py  LangGraph 事件 → AI SDK 协议翻译
-  files.py         工作区文件树 / 分段读取接口
+  files.py         分组目录文件树 / 分段读取接口
 web/
-  app/page.tsx         C4E 主页 ↔ 工作台
-  app/globals.css      全部样式（零 UI 库，加载快）
+  app/page.tsx         工作台入口
+  app/globals.css      ZCode 色板与字号体系 + 全部样式
   components/
-    Landing.tsx        C4E 大 logo 主页（用户特化）
-    Workspace.tsx      三栏工作台 + useChatRuntime 基座
-    AuiThread.tsx      assistant-ui 原语（Thread/Composer/Message）
-    Sidebar.tsx        会话列表 + 工作区文件树
-    ChatStream.tsx     工具 part 判定辅助
-    TracePanel.tsx     右侧执行轨迹时间线
-    FileModal.tsx      文件悬浮窗（用户特化）
-    affectui/          ToolCallCard / ThinkingLoader / DecisionInbox（MIT，用户特化）
-    api.ts / types.ts / aui-types.ts
+    Workspace.tsx      工作台外壳：头部 / 对话 / 产物面板 / 终端
+    Sidebar.tsx        分组树：置顶区、组头菜单、拖拽换组、归档区
+    ChatView.tsx       useChat 流 + 欢迎页 + 上下文页脚
+    ToolCard.tsx       工具卡：按 intent（terminal/diff/search/read/web/generic）分发
+    NewTaskDialog.tsx  新建任务：分组必填 + 目录选择
+    TracePanel.tsx     产物（present + 轮次 diff）/ 文件树
+    FileModal.tsx      文件悬浮窗（行号 gutter、分段读取）
+    SearchPalette.tsx  任务搜索
+    AutomationPage.tsx 定时任务管理
+    SettingsPage.tsx   全屏设置（三组 18 分区，服务端持久化）
+    zcode/             从 ZCode 逐字复制的 ai-elements 与 ui 原语 + shims
+    affectui/          ToolCallCard 等（MIT；当前对话已改用 ToolCard，保留作审批面板备用）
   THIRD_PARTY_NOTICES.md  开源组件版权声明
-  licenses/              MIT 许可证全文
-  public/c4e-logo.png, c4e-icon.png, favicon.ico
 tests/
-  test_protocol.py 协议层单测（直接构造事件流，无模型依赖）
-  test_api.py      FastAPI 基础端点测试
-Dockerfile          后端镜像（uv 锁文件 + uvicorn）
-docker-compose.yml  前后端编排 + SQLite 命名卷
-.dockerignore       后端构建排除
-web/Dockerfile      前端 standalone 多阶段镜像
-web/.dockerignore   前端构建排除
-workspace/          容器内默认工作区挂载点
+  test_api.py      20 项：端点、事件派生、续传、产物双源、归档保护、双校验、置顶序、落盘
+Dockerfile / docker-compose.yml / web/Dockerfile
+workspace/          默认工作区（分组目录建在它下面）
 ```
 
 ## 关键设计
 
-1. **协议翻译层**（`api/stream_protocol.py`）：AI SDK 官方允许 Python 自定义后端，只要产出兼容的 SSE 帧。这一层把 LangGraph 的 `(chunk, meta)` 翻译成 `text-delta` / `tool-input-available` / `tool-output-available` 等帧。
-2. **多轮靠 checkpointer**：只传本轮新消息，`thread_id = session_id` 自动恢复历史——全量重传会导致消息重复。
-3. **工具轨迹全量展开（用户特化）**：工具调用和结果作为独立协议帧推送；前端不只显示"已读取某文件"，而是把 `toolCallId`、状态、**完整输入参数**、**完整返回结果**全部展开，右侧执行轨迹面板同步时间线。这是和主流产品摘要式工具卡片的核心差异。
-4. **数据层单一 SQLite**：WAL 模式，零外部服务、重启不丢会话。50 人规模单库够用，不做多后端切换——多后端是框架能力，不是产品功能。
-5. **容器化是主流基线**：Dockerfile + compose 编排前后端；SQLite 的 `.db/-wal/-shm` 同一个命名卷，工作区单独 bind mount，不引入额外服务。
-6. **C4E 品牌与悬浮窗（用户特化）**：复用老项目的大 logo 主页与 C4E 图标；文件查看用居中悬浮窗（带遮罩、ESC 关闭、200 行分段），不占用侧边栏。
-7. **前端基座 assistant-ui + 过程组件 affectui**：对话状态机用 assistant-ui 的 `useChatRuntime`（MIT，13.5k stars，LangGraph 官方适配），工具卡片与思考阶段用 affectui 的 `ToolCallCard` / `ThinkingLoader`（MIT，单文件组件无外部依赖）。两者都是"先主流基座 + 特化过程展示"的组合；版权声明见 `web/THIRD_PARTY_NOTICES.md`。
+1. **事件日志是唯一真相**（`app/events.py`）：每轮追加 `turn/start → assistant/start → part/* → tool/* → present → turn/diff → turn/end`，消息由 `derive_messages()` 派生，不再"写一份 messages 再录一份帧"。老 `messages` 表只作为迁移来源与兜底读，启动时无损转成事件（本地 6 个历史会话迁移后消息数逐一核对一致）。
+2. **断点续传**：`GET /api/sessions/{id}/events?since=lastSeq`。流被中断时 `finally` 仍会把已收到的部分落库，前端"同步服务端进度"重新挂载即可看到半截回答与已完成的工具调用，而不是重来。
+3. **工具按渲染意图分发**（`app/tools.py` 的 `TOOL_SPEC` → `GET /api/tools`）：六类意图 `generic/terminal/diff/search/read/web`，前端一套 `ToolCard` 覆盖全部工具，不再"一个工具一个 renderer"，也不再把工具名到中文名的映射硬编码在前端。
+4. **上下文三件套**：`context.py` 计量（CJK≈1 token/字）→ 单结果超 900 tokens 落盘 `.spill/`（回传首尾 + 路径，全文可 `files_read` 续读）→ 超过预算 80% 由 `SummarizationMiddleware` 把较早历史压成摘要（保留最近 20 条）。页脚实时显示 `已用 / 预算`。
+5. **产物双源**：工具通过 `present.declare()` 声明产出（右侧标"本轮产出"），`snapshot.py` 在轮次前后比对目录指纹得到客观改动（标"新建/已修改"）；声明优先于 diff，删除的文件不算产物。`.spill` 不参与快照，避免中间结果污染产物列表。
+6. **分组 = 项目文件夹，且有三条硬语义**：`group_id` 必须存在且会话 `workspace` 必须等于分组目录（启动时自愈，`/api/status` 的 `integrity` 恒为空）；置顶是全局有序集 `pin_order` 而非布尔；归档前查 `running_turns`，正在生成的任务返回 409，必须显式 `force` 才能归档。
+7. **多轮靠 checkpointer**：只传本轮新消息，`thread_id = session_id` 自动恢复历史——全量重传会导致消息重复。
+8. **数据层单一 SQLite**：WAL 模式，零外部服务、重启不丢会话。50 人规模单库够用，不做多后端切换——多后端是框架能力，不是产品功能。
+9. **容器化是主流基线**：Dockerfile + compose 编排前后端；SQLite 的 `.db/-wal/-shm` 同一个命名卷，工作区单独 bind mount，不引入额外服务。
 
 ## 当前能力边界
 
-已落地：6 个基础工具、SQLite 多轮会话、流式协议、C4E 主页与三栏工作台、工具全量轨迹、文件悬浮窗、会话切换、容器化部署。
+已落地：7 个工具 + 意图化工具卡、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、产物双源、上下文计量与压缩、定时任务、全屏设置与服务端持久化、文件悬浮窗、容器化部署。
 
-尚未落地（后续步骤，均为主流 Agent 标配能力）：上下文压缩、摘要/工作区长期记忆、MCP 客户端、Skill 加载器、`user_id` 隔离、会话列表持久化（当前内存 dict，重启丢失）、真异步 `astream`、文件上传/设置页。
+尚未落地（均为主流 Agent 标配，按优先级）：MCP 客户端与插件市场（需把 `tools/list` 并进 LangGraph 工具集）、审批与沙箱（DSH 的 `allowed-once` 语义）、子智能体面板、终端 PTY、消息级操作（重试/编辑/队列）。
 
 ## 测试
 
 ```bash
-uv run python -c "...内联 runner..."
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 20 passed
+cd web && npx tsc --noEmit                                        # 0 error
 ```
 
-协议层 7 项单测（无模型、无 key 依赖）直接构造 `(chunk, meta)` 事件流，验证帧序列、工具参数累积、工具轨迹、逐块文本、SSE 格式、帧顺序；API 层 3 项测健康/状态/CORS/会话。聊天流式链路用真实 API 手动端到端验证。
+覆盖：健康/状态/CORS、会话 CRUD、分组生命周期、事件派生顺序、按 seq 增量续传、产物双源合并、运行中归档 409、分组-目录双校验自愈、全局置顶序、大结果落盘与快照隔离。真实模型链路用 `POST /api/chat` 手动端到端验证（本轮验证：写文件 → 登记产出 → 事件九类齐全 → 产物标"本轮产出"）。

@@ -1,24 +1,43 @@
 "use client";
 
+/**
+ * 侧栏 = 分组树。
+ *
+ * 结构对照 WorkBuddy 截图：组头（文件夹图标 + 名称 + 任务数 + ＋/⋯），组内任务缩进；
+ * 组头菜单四项：置顶 / 打开文件夹 / 编辑分组 / 移除分组。
+ * 对照 ZCode：task_group 的「在分组中新建任务」「重命名分组」「取消分组」同一语义。
+ */
+
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { SessionMeta } from "./useSessions";
+import type { GroupMeta, SessionMeta } from "./useSessions";
 
 type Props = {
   sessions: SessionMeta[];
   archived: SessionMeta[];
+  groups: GroupMeta[];
   activeId: string;
   timeLabel: (ts: number) => string;
   onActivate: (id: string) => void;
-  onNewSession: () => void;
+  onNewTask: () => void;
+  onNewTaskInGroup: (groupId: string) => void;
   onRename: (id: string, title: string) => void;
   onPin: (id: string, pinned: boolean) => void;
   onArchive: (id: string, archive: boolean) => void;
   onRestore: (id: string) => void;
   onDelete: (id: string) => void;
+  onGroupOpenFolder: (group: GroupMeta) => void;
+  onGroupRename: (id: string, name: string) => void;
+  onGroupPin: (id: string, pinned: boolean) => void;
+  onGroupRemove: (id: string) => void;
+  /** 把任务拖到另一个分组（ZCode 的「拖动任务到此分组」） */
+  onMoveTask: (taskId: string, groupId: string) => void;
   onOpenSettings: (section?: string) => void;
   onOpenAutomations: () => void;
   onOpenPlugins: () => void;
   onOpenSearch: () => void;
+  /** 连不上后端：给出可操作提示而不是"还没有任务" */
+  offline?: boolean;
+  onRetry?: () => void;
   ready: boolean;
 };
 
@@ -31,21 +50,29 @@ const S = (d: string) => (
 
 const ICON = {
   plusCircle: S("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 8v8M8 12h8"),
+  plus: S("M12 5v14M5 12h14"),
   search: S("M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16ZM21 21l-4.3-4.3"),
   automate: S("M4 7h9M4 12h13M4 17h7M19 5v4M17 7h4"),
   plugins: S("M4 5h6v6H4zM14 5h6v6h-6zM4 15h6v4H4zM14 15h6v4h-6z"),
   folder: S("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"),
+  folderOpen: S("M3 8a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v1M3 8v9a2 2 0 0 0 2 2h12.5a2 2 0 0 0 1.9-1.4l1.5-5A1 1 0 0 0 20 11h-9l-2 3H4"),
+  folderPlus: S("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM12 11v6M9 14h6"),
   clock: S("M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 7v5l3 2"),
   gear: S("M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM19.4 13a7.6 7.6 0 0 0 0-2l2-1.5-2-3.4-2.4.9a7.7 7.7 0 0 0-1.7-1L15 3h-4l-.3 2.5a7.7 7.7 0 0 0-1.7 1L6.6 5.6l-2 3.4L6.6 11a7.6 7.6 0 0 0 0 2l-2 1.5 2 3.4 2.4-.9c.5.4 1.1.8 1.7 1L11 21h4l.3-2.5c.6-.2 1.2-.6 1.7-1l2.4.9 2-3.4Z"),
   arrowLeft: S("M19 12H5M11 6l-6 6 6 6"),
   arrowRight: S("M5 12h14M13 6l6 6-6 6"),
   pin: S("M9 4h6l-1 6 4 3v2H6v-2l4-3-1-6ZM12 15v5"),
+  pencil: S("M4 20h4l10-10-4-4L4 16v4ZM14 6l4 4"),
+  trash: S("M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v5M14 11v5"),
   dots: S("M6 12h.01M12 12h.01M18 12h.01"),
   restore: S("M4 10a8 8 0 1 1 2.3 5.7M4 4v6h6"),
+  chevron: S("M9 6l6 6-6 6"),
 };
 
-type Bucket = { key: string; label: string; icon: "clock" | "folder"; items: SessionMeta[] };
-type MenuState = { id: string; x: number; y: number; pinned: boolean } | null;
+type MenuState =
+  | { kind: "task"; id: string; x: number; y: number; pinned: boolean }
+  | { kind: "group"; id: string; x: number; y: number; pinned: boolean }
+  | null;
 
 function bucketOf(ts: number): string {
   const now = new Date();
@@ -57,24 +84,28 @@ function bucketOf(ts: number): string {
   if (ts >= startToday - 30 * day) return "最近 30 天";
   return "更早";
 }
-const ORDER = ["今天", "昨天", "最近 7 天", "最近 30 天", "更早"];
 
 export default function Sidebar({
-  sessions, archived, activeId, timeLabel, onActivate, onNewSession, onRename,
-  onPin, onArchive, onRestore, onDelete,
-  onOpenSettings, onOpenAutomations, onOpenPlugins, onOpenSearch, ready,
+  sessions, archived, groups, activeId, timeLabel, onActivate, onNewTask,
+  onNewTaskInGroup, onRename, onPin, onArchive, onRestore, onDelete,
+  onGroupOpenFolder, onGroupRename, onGroupPin, onGroupRemove, onMoveTask,
+  onOpenSettings, onOpenAutomations, onOpenPlugins, onOpenSearch,
+  offline, onRetry, ready,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  const [editingGroup, setEditingGroup] = useState<string | null>(null);
+  const [groupDraft, setGroupDraft] = useState("");
   const [visible, setVisible] = useState<Record<string, number>>({});
   const [menu, setMenu] = useState<MenuState>(null);
   const [archOpen, setArchOpen] = useState(false);
+  const [dragOver, setDragOver] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") { e.preventDefault(); onNewSession(); }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") { e.preventDefault(); onNewTask(); }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); onOpenSearch(); }
       if (e.key === "Escape") setMenu(null);
     };
@@ -87,35 +118,52 @@ export default function Sidebar({
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("mousedown", onClick);
     };
-  }, [onNewSession, onOpenSearch]);
+  }, [onNewTask, onOpenSearch]);
 
-  const pinned = useMemo(() => sessions.filter((s) => s.pinned), [sessions]);
+  const pinnedTasks = useMemo(() => sessions.filter((s) => s.pinned), [sessions]);
 
-  const buckets = useMemo<Bucket[]>(() => {
-    const map = new Map<string, SessionMeta[]>();
+  /** 分组 → 任务。未分组任务（被移出分组的历史数据）单独兜底展示 */
+  const tree = useMemo(() => {
+    const byGroup = new Map<string, SessionMeta[]>();
+    const orphans: SessionMeta[] = [];
     for (const s of sessions) {
       if (s.pinned) continue;
-      const k = bucketOf(s.updated);
-      if (!map.has(k)) map.set(k, []);
-      map.get(k)!.push(s);
+      if (s.groupId && groups.some((g) => g.id === s.groupId)) {
+        if (!byGroup.has(s.groupId)) byGroup.set(s.groupId, []);
+        byGroup.get(s.groupId)!.push(s);
+      } else {
+        orphans.push(s);
+      }
     }
-    return ORDER.filter((k) => map.has(k)).map((k) => ({
-      key: k,
-      label: k,
-      icon: k === "今天" || k === "昨天" ? "clock" : "folder",
-      items: map.get(k)!.sort((a, b) => b.updated - a.updated),
-    }));
-  }, [sessions]);
+    return {
+      groups: groups.map((g) => ({
+        group: g,
+        items: (byGroup.get(g.id) || []).sort((a, b) => b.updated - a.updated),
+      })),
+      orphans: orphans.sort((a, b) => b.updated - a.updated),
+    };
+  }, [sessions, groups]);
 
   function commitRename(id: string) {
     if (draft.trim()) onRename(id, draft.trim());
     setEditing(null);
   }
 
-  function openMenu(e: React.MouseEvent<HTMLButtonElement>, s: SessionMeta) {
+  function commitGroupRename(id: string) {
+    if (groupDraft.trim()) onGroupRename(id, groupDraft.trim());
+    setEditingGroup(null);
+  }
+
+  function openTaskMenu(e: React.MouseEvent<HTMLButtonElement>, s: SessionMeta) {
     e.stopPropagation();
     const r = e.currentTarget.getBoundingClientRect();
-    setMenu({ id: s.id, x: Math.max(8, r.right - 168), y: r.bottom + 4, pinned: s.pinned });
+    setMenu({ kind: "task", id: s.id, x: Math.max(8, r.right - 168), y: r.bottom + 4, pinned: s.pinned });
+  }
+
+  function openGroupMenu(e: React.MouseEvent<HTMLButtonElement>, g: GroupMeta) {
+    e.stopPropagation();
+    const r = e.currentTarget.getBoundingClientRect();
+    setMenu({ kind: "group", id: g.id, x: Math.max(8, r.right - 168), y: r.bottom + 4, pinned: g.pinned });
   }
 
   function renderTask(s: SessionMeta) {
@@ -123,11 +171,17 @@ export default function Sidebar({
       <div
         key={s.id}
         className={`task-row${s.id === activeId ? " active" : ""}`}
+        data-id={s.id}
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData("text/plain", s.id);
+          e.dataTransfer.effectAllowed = "move";
+        }}
         onClick={() => onActivate(s.id)}
         onContextMenu={(e) => {
           e.preventDefault();
           const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-          setMenu({ id: s.id, x: Math.max(8, r.right - 168), y: r.top + 18, pinned: s.pinned });
+          setMenu({ kind: "task", id: s.id, x: Math.max(8, r.right - 168), y: r.top + 18, pinned: s.pinned });
         }}
         title={s.title}
       >
@@ -156,8 +210,96 @@ export default function Sidebar({
         )}
         <span className="task-time">{timeLabel(s.updated)}</span>
         <span className="task-ops">
-          <button title="更多" onClick={(e) => openMenu(e, s)}>{ICON.dots}</button>
+          <button title="更多" onClick={(e) => openTaskMenu(e, s)}>{ICON.dots}</button>
         </span>
+      </div>
+    );
+  }
+
+  function renderGroup(group: GroupMeta, items: SessionMeta[]) {
+    const closed = collapsed[group.id];
+    const n = visible[group.id] ?? 5;
+    const shown = items.slice(0, n);
+    const isActive = items.some((s) => s.id === activeId);
+
+    return (
+      <div key={group.id} className={`sb-gblock${isActive ? " active" : ""}`}>
+        <div
+          className={`sb-group${dragOver === group.id ? " drop" : ""}`}
+          role="button"
+          tabIndex={0}
+          onClick={() => setCollapsed((p) => ({ ...p, [group.id]: !p[group.id] }))}
+          onKeyDown={(e) => { if (e.key === "Enter") setCollapsed((p) => ({ ...p, [group.id]: !p[group.id] })); }}
+          onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes("text/plain")) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "move";
+            setDragOver(group.id);
+          }}
+          onDragLeave={() => setDragOver((cur) => (cur === group.id ? null : cur))}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragOver(null);
+            const taskId = e.dataTransfer.getData("text/plain");
+            if (taskId) onMoveTask(taskId, group.id);
+          }}
+          title={group.path}
+        >
+          <span className={`g-chev${closed ? "" : " open"}`}>{ICON.chevron}</span>
+          <span className="g-ico">{ICON.folder}</span>
+          {editingGroup === group.id ? (
+            <input
+              autoFocus
+              className="task-title-input g-input"
+              value={groupDraft}
+              onChange={(e) => setGroupDraft(e.target.value)}
+              onBlur={() => commitGroupRename(group.id)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") commitGroupRename(group.id);
+                if (e.key === "Escape") setEditingGroup(null);
+              }}
+              onClick={(e) => e.stopPropagation()}
+            />
+          ) : (
+            <span
+              className="g-name"
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                setEditingGroup(group.id);
+                setGroupDraft(group.name);
+              }}
+            >
+              {group.pinned && <span className="g-pin">{ICON.pin}</span>}
+              {group.name}
+            </span>
+          )}
+          <span className="g-count">{items.length}</span>
+          <span className="g-ops">
+            <button title="在分组中新建任务" onClick={(e) => { e.stopPropagation(); onNewTaskInGroup(group.id); }}>
+              {ICON.plus}
+            </button>
+            <button title="分组操作" onClick={(e) => openGroupMenu(e, group)}>{ICON.dots}</button>
+          </span>
+        </div>
+
+        {!closed && (
+          <>
+            {shown.map(renderTask)}
+            {items.length === 0 && (
+              <button className="sb-group-empty" onClick={() => onNewTaskInGroup(group.id)}>
+                还没有任务，点这里新建
+              </button>
+            )}
+            {items.length > shown.length && (
+              <button
+                className="sb-more"
+                onClick={() => setVisible((p) => ({ ...p, [group.id]: n + 5 }))}
+              >
+                显示更多
+              </button>
+            )}
+          </>
+        )}
       </div>
     );
   }
@@ -174,7 +316,7 @@ export default function Sidebar({
       </div>
 
       <div className="sb-quick">
-        <button className="q-row" onClick={onNewSession}>
+        <button className="q-row" onClick={onNewTask}>
           <span className="q-ico">{ICON.plusCircle}</span>
           <span>新建任务</span>
           <kbd>Ctrl+N</kbd>
@@ -195,51 +337,46 @@ export default function Sidebar({
       </div>
 
       <div className="sb-scroll">
-        {sessions.length === 0 && archived.length === 0 && (
-          <div className="sb-empty">还没有任务，点上面新建一个</div>
-        )}
-
-        {pinned.length > 0 && (
-          <div className="sb-pinned">
-            <div className="sb-pin-label">已置顶</div>
-            {pinned.map(renderTask)}
+        {offline && sessions.length === 0 && (
+          <div className="sb-empty">
+            连不上内核
+            <small className="sb-empty-sub">后端可能正在重启，或没启动。</small>
+            <button className="sb-empty-btn" onClick={onRetry}>重试连接</button>
           </div>
         )}
 
-        {buckets.map((b) => {
-          const closed = collapsed[b.key];
-          const n = visible[b.key] ?? 5;
-          const shown = b.items.slice(0, n);
-          return (
-            <div key={b.key}>
-              <button
-                className="sb-group"
-                onClick={() => setCollapsed((p) => ({ ...p, [b.key]: !p[b.key] }))}
-              >
-                <span className="g-ico">{b.icon === "clock" ? ICON.clock : ICON.folder}</span>
-                <span className="g-name">{b.label}</span>
-                <span className="g-count">{b.items.length}</span>
-              </button>
-              {!closed && (
-                <>
-                  {shown.map(renderTask)}
-                  {b.items.length > shown.length && (
-                    <button
-                      className="sb-more"
-                      onClick={() => setVisible((p) => ({ ...p, [b.key]: n + 5 }))}
-                    >
-                      显示更多
-                    </button>
-                  )}
-                </>
-              )}
+        {!offline && sessions.length === 0 && archived.length === 0 && (
+          <div className="sb-empty">
+            还没有任务
+            <button className="sb-empty-btn" onClick={onNewTask}>新建第一个分组</button>
+          </div>
+        )}
+
+        {pinnedTasks.length > 0 && (
+          <div className="sb-pinned">
+            <div className="sb-pin-label">已置顶</div>
+            {pinnedTasks.map(renderTask)}
+          </div>
+        )}
+
+        {tree.groups.map(({ group, items }) => renderGroup(group, items))}
+
+        {tree.orphans.length > 0 && (
+          <div className="sb-gblock">
+            <div className="sb-group orphan">
+              <span className="g-chev open">{ICON.chevron}</span>
+              <span className="g-ico">{ICON.folderOpen}</span>
+              <span className="g-name">未分组</span>
+              <span className="g-count">{tree.orphans.length}</span>
             </div>
-          );
-        })}
+            {tree.orphans.map(renderTask)}
+          </div>
+        )}
 
         {archived.length > 0 && (
           <div className="sb-archived">
             <button className="sb-group" onClick={() => setArchOpen((v) => !v)}>
+              <span className={`g-chev${archOpen ? " open" : ""}`}>{ICON.chevron}</span>
               <span className="g-ico">{ICON.folder}</span>
               <span className="g-name">已归档</span>
               <span className="g-count">{archived.length}</span>
@@ -262,7 +399,7 @@ export default function Sidebar({
         <span className="sb-avatar">C4E</span>
         <span className="sb-user">
           <b>C4E Agent</b>
-          <small>本地工作区</small>
+          <small>{groups.length} 个分组 · 本地工作区</small>
         </span>
         <span className={`sb-dot${ready ? "" : " off"}`} title={ready ? "已连接" : "未连接"} />
         <button className="sb-gear" title="设置" onClick={() => onOpenSettings()}>
@@ -272,17 +409,43 @@ export default function Sidebar({
 
       {menu && (
         <div className="task-menu" ref={menuRef} style={{ left: menu.x, top: menu.y }}>
-          <button onClick={() => { onPin(menu.id, !menu.pinned); setMenu(null); }}>
-            {menu.pinned ? "取消置顶" : "置顶任务"}
-          </button>
-          <button onClick={() => {
-            const s = sessions.find((x) => x.id === menu.id);
-            setEditing(menu.id);
-            setDraft(s?.title || "");
-            setMenu(null);
-          }}>重命名</button>
-          <button onClick={() => { onArchive(menu.id, true); setMenu(null); }}>归档</button>
-          <button className="danger" onClick={() => { onDelete(menu.id); setMenu(null); }}>删除</button>
+          {menu.kind === "task" ? (
+            <>
+              <button onClick={() => { onPin(menu.id, !menu.pinned); setMenu(null); }}>
+                {ICON.pin}{menu.pinned ? "取消置顶" : "置顶任务"}
+              </button>
+              <button onClick={() => {
+                const s = sessions.find((x) => x.id === menu.id);
+                setEditing(menu.id);
+                setDraft(s?.title || "");
+                setMenu(null);
+              }}>{ICON.pencil}重命名</button>
+              <button onClick={() => { onArchive(menu.id, true); setMenu(null); }}>{ICON.folder}{"归档"}</button>
+              <button className="danger" onClick={() => { onDelete(menu.id); setMenu(null); }}>
+                {ICON.trash}删除
+              </button>
+            </>
+          ) : (
+            <>
+              <button onClick={() => { onGroupPin(menu.id, !menu.pinned); setMenu(null); }}>
+                {ICON.pin}{menu.pinned ? "取消置顶分组" : "置顶分组"}
+              </button>
+              <button onClick={() => {
+                const g = groups.find((x) => x.id === menu.id);
+                if (g) onGroupOpenFolder(g);
+                setMenu(null);
+              }}>{ICON.folderOpen}打开文件夹</button>
+              <button onClick={() => {
+                const g = groups.find((x) => x.id === menu.id);
+                setEditingGroup(menu.id);
+                setGroupDraft(g?.name || "");
+                setMenu(null);
+              }}>{ICON.pencil}编辑分组</button>
+              <button className="danger" onClick={() => { onGroupRemove(menu.id); setMenu(null); }}>
+                {ICON.trash}移除分组
+              </button>
+            </>
+          )}
         </div>
       )}
     </aside>

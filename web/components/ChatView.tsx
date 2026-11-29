@@ -12,9 +12,10 @@ import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport, type UIMessage } from "ai";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { API_URL } from "./api";
+import type { ContextInfo, ToolSpec } from "./api";
 import { MessageText } from "./zcode/MessageText";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "./zcode/ai-elements/reasoning";
-import { ToolCallCard } from "./affectui/ToolCallCard";
+import ToolCard from "./ToolCard";
 
 type Props = {
   id: string;
@@ -23,6 +24,12 @@ type Props = {
   onFirstMessage?: (text: string) => void;
   onTurnEnd?: () => void;
   onOpenFile?: (path: string) => void;
+  /** 工具注册表（来自 /api/tools）：卡片按 intent 分发，不再硬编码工具名 */
+  toolSpecs?: ToolSpec[];
+  /** 上下文占用：页脚显示"还剩多少额度"，压缩触发时能解释原因 */
+  context?: ContextInfo | null;
+  /** 流断了但服务端已经存了进度：重新拉一次事件派生结果 */
+  onResync?: () => void;
 };
 
 const S = (d: string) => (
@@ -61,62 +68,15 @@ function greeting(): string {
 
 /* ---------------- 单个 part ---------------- */
 
-const TOOL_LABEL: Record<string, string> = {
-  calculator: "计算",
-  files_read: "读取文件",
-  files_list: "列出文件",
-  files_write: "写入文件",
-  search_grep: "搜索内容",
-  code_run_python: "运行代码",
-};
-
-/** 一行摘要，让用户不点开也知道这一步在做什么 */
-function summaryOf(name: string, args: unknown): string {
-  const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
-  switch (name) {
-    case "calculator":
-      return String(a.expression ?? "");
-    case "files_read":
-    case "files_write":
-    case "files_list":
-      return String(a.path ?? ".");
-    case "search_grep":
-      return [a.pattern, a.path].filter(Boolean).join(" · ");
-    default: {
-      const first = Object.values(a)[0];
-      return typeof first === "string" ? first.slice(0, 72) : "";
-    }
-  }
-}
-
-function ToolPart({
-  name,
-  args,
-  result,
-  state,
+function AssistantParts({
+  message,
+  onOpenFile,
+  specs,
 }: {
-  name: string;
-  args: unknown;
-  result: unknown;
-  state?: string;
+  message: UIMessage;
+  onOpenFile?: (p: string) => void;
+  specs?: ToolSpec[];
 }) {
-  const running = state === "input-streaming" || state === "input-available" || !state;
-  const failed = state === "output-error";
-  const summary = summaryOf(name, args);
-  return (
-    <ToolCallCard
-      name={TOOL_LABEL[name] || name}
-      summary={summary}
-      status={failed ? "error" : running ? "running" : "success"}
-      args={args}
-      result={result}
-      defaultOpen
-      maxCodeHeight={320}
-    />
-  );
-}
-
-function AssistantParts({ message, onOpenFile }: { message: UIMessage; onOpenFile?: (p: string) => void }) {
   const streaming = message.parts.some(
     (p) => p.type === "text" && typeof (p as { state?: string }).state === "string" &&
       (p as { state?: string }).state === "streaming",
@@ -152,7 +112,17 @@ function AssistantParts({ message, onOpenFile }: { message: UIMessage; onOpenFil
             errorText?: string;
           };
           const name = p.toolName || part.type.replace(/^tool-/, "");
-          return <ToolPart key={key} name={name} args={p.input} result={p.output ?? p.errorText} state={p.state} />;
+          return (
+            <ToolCard
+              key={key}
+              name={name}
+              spec={specs?.find((s) => s.name === name)}
+              input={p.input}
+              output={p.output}
+              state={p.state}
+              errorText={p.errorText}
+            />
+          );
         }
 
         return null;
@@ -161,7 +131,15 @@ function AssistantParts({ message, onOpenFile }: { message: UIMessage; onOpenFil
   );
 }
 
-function MessageRow({ message, onOpenFile }: { message: UIMessage; onOpenFile?: (p: string) => void }) {
+function MessageRow({
+  message,
+  onOpenFile,
+  specs,
+}: {
+  message: UIMessage;
+  onOpenFile?: (p: string) => void;
+  specs?: ToolSpec[];
+}) {
   if (message.role === "user") {
     const text = message.parts
       .filter((p) => p.type === "text")
@@ -177,7 +155,7 @@ function MessageRow({ message, onOpenFile }: { message: UIMessage; onOpenFile?: 
     <div className="msg assistant">
       <div className="msg-avatar"><img src="/c4e-icon.png" alt="" /></div>
       <div className="msg-body">
-        <AssistantParts message={message} onOpenFile={onOpenFile} />
+        <AssistantParts message={message} onOpenFile={onOpenFile} specs={specs} />
       </div>
     </div>
   );
@@ -250,7 +228,32 @@ function Composer({
 
 /* ---------------- 主体 ---------------- */
 
-export default function ChatView({ id, model, initialMessages, onFirstMessage, onTurnEnd, onOpenFile }: Props) {
+/** 上下文页脚：让"什么时候会开始忘事"变成可见的数字，而不是突然报错 */
+function ContextBar({ info, busy }: { info?: ContextInfo | null; busy: boolean }) {
+  if (!info) return null;
+  const pct = Math.min(100, Math.round((info.ratio || 0) * 100));
+  const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+  return (
+    <div className="ctx-bar" title="达到 80% 会自动把较早的对话压成摘要">
+      <span className="ctx-track"><span className="ctx-fill" style={{ width: `${pct}%` }} /></span>
+      <span className="ctx-num">{k(info.tokens)} / {k(info.budget)}</span>
+      <span className="ctx-turn">{info.messages} 条消息</span>
+      {busy && <span className="ctx-live">生成中</span>}
+    </div>
+  );
+}
+
+export default function ChatView({
+  id,
+  model,
+  initialMessages,
+  onFirstMessage,
+  onTurnEnd,
+  onOpenFile,
+  toolSpecs,
+  context,
+  onResync,
+}: Props) {
   const transport = useMemo(() => new DefaultChatTransport({ api: API_URL.chat }), []);
   const { messages, sendMessage, status, stop, error } = useChat({
     id,
@@ -302,6 +305,7 @@ export default function ChatView({ id, model, initialMessages, onFirstMessage, o
               </button>
             ))}
           </div>
+          <ContextBar info={context} busy={busy} />
         </div>
       </div>
     );
@@ -312,15 +316,25 @@ export default function ChatView({ id, model, initialMessages, onFirstMessage, o
       <div className="chat-scroll" ref={viewportRef}>
         <div className="chat-inner">
           {messages.map((m) => (
-            <MessageRow key={m.id} message={m} onOpenFile={onOpenFile} />
+            <MessageRow key={m.id} message={m} onOpenFile={onOpenFile} specs={toolSpecs} />
           ))}
           {error && (
             <div className="chat-error">
-              请求失败：{error.message || "请检查后端是否已启动"}
+              <span>请求中断：{error.message || "请检查后端是否已启动"}</span>
+              {onResync && (
+                <button
+                  className="zc-btn"
+                  onClick={onResync}
+                  title="已跑完的部分存在服务端事件日志里，重新同步即可看到"
+                >
+                  同步服务端进度
+                </button>
+              )}
             </div>
           )}
         </div>
       </div>
+      <ContextBar info={context} busy={busy} />
       <Composer
         value={input}
         onChange={setInput}

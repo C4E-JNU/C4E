@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { API_URL } from "./api";
 
-type Props = { path: string | null; onClose: () => void };
+type Props = { path: string | null; root?: string; onClose: () => void };
 const LIMIT = 400;
 
 function kb(n: number): string {
@@ -12,8 +12,10 @@ function kb(n: number): string {
   return `${(n / 1024 / 1024).toFixed(2)} MB`;
 }
 
-/** 文件悬浮窗：居中卡片，行号 gutter，纯文本渲染，分段读取大文件 */
-export default function FileModal({ path, onClose }: Props) {
+/** 文件悬浮窗：居中卡片，行号 gutter，纯文本渲染，分段读取大文件。
+ *  root = 文件所属分组目录，读取按分组解析相对路径（不同分组同名文件互不干扰）。
+ */
+export default function FileModal({ path, root, onClose }: Props) {
   const [content, setContent] = useState("");
   const [total, setTotal] = useState(0);
   const [size, setSize] = useState(0);
@@ -30,7 +32,7 @@ export default function FileModal({ path, onClose }: Props) {
   useEffect(() => {
     if (!path) return;
     let alive = true;
-    fetch(API_URL.read(path, offset, LIMIT))
+    fetch(API_URL.read(path, offset, LIMIT, root))
       .then((r) => r.json())
       .then((d) => {
         if (!alive) return;
@@ -48,7 +50,7 @@ export default function FileModal({ path, onClose }: Props) {
       })
       .catch((e) => setError(`读取失败：${e}`));
     return () => { alive = false; };
-  }, [path, offset]);
+  }, [path, offset, root]);
 
   useEffect(() => {
     if (!path) return;
@@ -85,7 +87,7 @@ export default function FileModal({ path, onClose }: Props) {
         <div className="modal-head">
           <div>
             <b title={path}>{name}</b>
-            <small>
+            <small title={root ? `${root}/${path}` : path}>
               {path}
               {total > 0 && ` · 共 ${total} 行 · ${kb(size)}`}
             </small>

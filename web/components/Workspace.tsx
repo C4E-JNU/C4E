@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { UIMessage } from "ai";
-import { API_URL } from "./api";
+import { API_BASE, API_URL } from "./api";
+import type { ContextInfo, ToolSpec } from "./api";
 import Sidebar from "./Sidebar";
 import ChatView from "./ChatView";
 import TracePanel from "./TracePanel";
@@ -10,8 +11,10 @@ import FileModal from "./FileModal";
 import SettingsPage from "./SettingsPage";
 import SearchPalette from "./SearchPalette";
 import AutomationPage from "./AutomationPage";
+import NewTaskDialog from "./NewTaskDialog";
 import { loadSettings } from "./SettingsModal";
 import { useSessions } from "./useSessions";
+import type { GroupMeta } from "./useSessions";
 
 type Props = { onBack?: () => void };
 type Status = {
@@ -22,10 +25,10 @@ type Status = {
   usage?: Record<string, number>;
 };
 
-/** 工作台：264px 侧栏 + 主区（头部 / 对话 / 产物面板 / 终端），对齐本机 ZCode 实测布局 */
+/** 工作台：264px 侧栏（分组树）+ 主区（头部 / 对话 / 产物面板 / 终端） */
 export default function Workspace({ onBack }: Props) {
   void onBack;
-  const [openFile, setOpenFile] = useState<string | null>(null);
+  const [openFile, setOpenFile] = useState<{ path: string; root: string } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<string | undefined>();
   const [collapsed, setCollapsed] = useState(false);
@@ -33,13 +36,21 @@ export default function Workspace({ onBack }: Props) {
   const [sidePaneOpen, setSidePaneOpen] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [automationOpen, setAutomationOpen] = useState(false);
+  const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [toast, setToast] = useState("");
   const [status, setStatus] = useState<Status>({});
   const [history, setHistory] = useState<{ id: string; messages: UIMessage[] } | null>(null);
+  const [toolSpecs, setToolSpecs] = useState<ToolSpec[]>([]);
+  const [ctxInfo, setCtxInfo] = useState<ContextInfo | null>(null);
+  /** 产物面板的重取信号：一轮结束后递增 */
+  const [paneRefresh, setPaneRefresh] = useState(0);
+  /** 历史重载版本：断线重同步时靠它让 ChatView 重新挂载 */
+  const [histVersion, setHistVersion] = useState(0);
 
   const {
-    sessions, archived, activeId, create, activate, rename, pin, archive,
-    remove, restore, touch, refresh, timeLabel,
+    sessions, archived, groups, root, activeId, activeSession, activeGroup,
+    create, createGroup, updateGroup, removeGroup, activate, rename, pin,
+    archive, remove, restore, touch, refresh, timeLabel, moveToGroup, offline,
   } = useSessions();
 
   useEffect(() => {
@@ -60,12 +71,44 @@ export default function Workspace({ onBack }: Props) {
       })
       .catch(() => {});
 
-    fetch(API_URL.status).then((r) => r.json()).then(setStatus).catch(() => setStatus({}));
+    // 状态也要重试：后端重启期间打开页面，徽标不该永久停在"离线"
+    const loadStatus = (attempt = 0) => {
+      fetch(API_URL.status)
+        .then((r) => r.json())
+        .then(setStatus)
+        .catch(() => {
+          if (attempt < 4) window.setTimeout(() => loadStatus(attempt + 1), 1200 * (attempt + 1));
+        });
+    };
+    loadStatus();
+    // 工具注册表：卡片按 intent 渲染，前端不再维护"工具名 → 中文名"的表
+    fetch(API_URL.tools, { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d: { tools?: ToolSpec[] }) => setToolSpecs(d.tools ?? []))
+      .catch(() => {});
   }, []);
 
-  // 切任务时从后端取历史：刷新后工具过程、结论都还在，不是只剩空壳
+  const refreshContext = useCallback(async (sid: string) => {
+    if (!sid) {
+      setCtxInfo(null);
+      return;
+    }
+    try {
+      const d = await fetch(API_URL.context(sid), { cache: "no-store" }).then((r) => r.json());
+      setCtxInfo(d as ContextInfo);
+    } catch {
+      setCtxInfo(null);
+    }
+  }, []);
+
+  // 切任务时从后端取历史：刷新后工具过程、结论都还在，不是只剩空壳。
+  // 历史是事件日志的投影（GET /messages），lastSeq 是续传锚点。
   useEffect(() => {
-    if (!activeId) return;
+    if (!activeId) {
+      setHistory(null);
+      setCtxInfo(null);
+      return;
+    }
     let alive = true;
     setHistory(null);
     fetch(API_URL.messages(activeId), { cache: "no-store" })
@@ -76,19 +119,34 @@ export default function Workspace({ onBack }: Props) {
       .catch(() => {
         if (alive) setHistory({ id: activeId, messages: [] });
       });
+    void refreshContext(activeId);
     return () => {
       alive = false;
     };
-  }, [activeId]);
+  }, [activeId, refreshContext]);
 
-  const title = useMemo(() => {
-    const all = [...sessions, ...archived];
-    return all.find((s) => s.id === activeId)?.title || "新任务";
-  }, [sessions, archived, activeId]);
+  /** 断线重同步：流断了，但服务端事件日志里这一轮已经落了一部分，重挂即可看到 */
+  function resyncProgress() {
+    if (!activeId) return;
+    setHistVersion((v) => v + 1);
+    setPaneRefresh((v) => v + 1);
+    void refreshContext(activeId);
+    showToast("已同步服务端进度");
+  }
+
+  const title = activeSession?.title || "新任务";
+  /** 文件面板的取数根：当前任务所属分组的目录 */
+  const fileRoot = activeGroup?.path || root;
+
+  /** 头部只放分组名（完整路径在产物面板顶部和 tooltip 里），避免顶栏被长路径挤满 */
+  const projectLabel = useMemo(() => {
+    if (!activeGroup) return "未分组";
+    return activeGroup.name;
+  }, [activeGroup]);
 
   function showToast(msg: string) {
     setToast(msg);
-    window.setTimeout(() => setToast(""), 2200);
+    window.setTimeout(() => setToast(""), 2400);
   }
 
   function openSettings(section?: string) {
@@ -96,8 +154,29 @@ export default function Workspace({ onBack }: Props) {
     setSettingsOpen(true);
   }
 
+  async function openGroupFolder(g: GroupMeta) {
+    try {
+      const d = await fetch(`${API_BASE}/groups/${g.id}/open`, { method: "POST" }).then((r) => r.json());
+      if (d.ok) showToast(`已打开 ${g.path}`);
+      else showToast(`文件夹：${g.path}`);
+    } catch {
+      showToast(`文件夹：${g.path}`);
+    }
+  }
+
+  async function handleRemoveGroup(id: string) {
+    const g = groups.find((x) => x.id === id);
+    if (!g) return;
+    const ok = window.confirm(
+      `移除分组「${g.name}」？\n\n组内 ${g.taskCount} 个任务会移到「未分组」，磁盘上的文件夹和文件都不会删除。`,
+    );
+    if (!ok) return;
+    const moved = await removeGroup(id);
+    showToast(moved > 0 ? `分组已移除，${moved} 个任务移到未分组` : "分组已移除");
+  }
+
   return (
-    <div className="app-shell" aria-hidden={settingsOpen || automationOpen || undefined}>
+    <div className="app-shell" aria-hidden={settingsOpen || automationOpen || newTaskOpen || undefined}>
       <button
         className={`rail-toggle${collapsed ? " collapsed" : ""}`}
         onClick={() => setCollapsed((v) => !v)}
@@ -110,24 +189,53 @@ export default function Workspace({ onBack }: Props) {
         <Sidebar
           sessions={sessions}
           archived={archived}
+          groups={groups}
           activeId={activeId}
           timeLabel={timeLabel}
           onActivate={activate}
-          onNewSession={() => {
-            // 当前就是一个还没说话的新任务：不重复建空会话（ZCode 同样是复用空任务）
-            const empty = history?.id === activeId && history.messages.length === 0;
-            if (empty && title === "新任务") return;
-            void create();
-          }}
+          onNewTask={() => setNewTaskOpen(true)}
+          onNewTaskInGroup={(groupId) => { void create(groupId).catch(() => setNewTaskOpen(true)); }}
           onRename={rename}
           onPin={pin}
-          onArchive={async (id, value) => { await archive(id, value); showToast(value ? "已归档" : "已取消归档"); }}
+          onArchive={async (id, value) => {
+            if (!value) {
+              await archive(id, false);
+              showToast("已取消归档");
+              return;
+            }
+            try {
+              await archive(id, true);
+              showToast("已归档");
+            } catch (e) {
+              // 服务端 409：这一轮还在生成。问清楚再动，不做静默归档。
+              if (String(e).includes("409")) {
+                if (!window.confirm("这一轮还在生成，归档会把它藏起来。现在归档？")) return;
+                await archive(id, true, true);
+                showToast("已归档");
+              } else {
+                showToast("归档失败，请稍后再试");
+              }
+            }
+          }}
           onRestore={async (id) => { await restore(id); showToast("已恢复"); }}
           onDelete={async (id) => { await remove(id); showToast("任务已删除"); }}
+          onGroupOpenFolder={openGroupFolder}
+          onGroupRename={async (id, name) => { await updateGroup(id, { name }); showToast("分组已改名"); }}
+          onGroupPin={async (id, pinned) => { await updateGroup(id, { pinned }); }}
+          onGroupRemove={handleRemoveGroup}
+          onMoveTask={async (taskId, groupId) => {
+            const from = sessions.find((s) => s.id === taskId)?.groupId;
+            if (from === groupId) return;
+            await moveToGroup(taskId, groupId);
+            const g = groups.find((x) => x.id === groupId);
+            showToast(`已移到「${g?.name || "分组"}」`);
+          }}
           onOpenSettings={openSettings}
           onOpenAutomations={() => setAutomationOpen(true)}
           onOpenPlugins={() => openSettings("plugins")}
           onOpenSearch={() => setSearchOpen(true)}
+          offline={offline}
+          onRetry={() => { void refresh().catch(() => {}); }}
           ready={Boolean(status.ready)}
         />
       )}
@@ -136,7 +244,9 @@ export default function Workspace({ onBack }: Props) {
         <header className="ws-header">
           <div className="ws-head-left">
             <h1 title={title}>{title}</h1>
-            <span className="ws-project">C4E Agent / 本地工作区</span>
+            <span className={`ws-project${activeGroup ? "" : " muted"}`} title={activeGroup?.path}>
+              {activeGroup ? "▸ " : ""}{projectLabel}
+            </span>
           </div>
           <div className="ws-head-right">
             <button className="icon-btn" title="搜索（Ctrl+K）" onClick={() => setSearchOpen(true)}>⌕</button>
@@ -158,16 +268,29 @@ export default function Workspace({ onBack }: Props) {
           <div className="conv-pane">
             {activeId && history?.id === activeId ? (
               <ChatView
-                key={activeId}
+                key={`${activeId}-${histVersion}`}
                 id={activeId}
                 model={status.model}
                 initialMessages={history.messages}
-                onOpenFile={setOpenFile}
+                toolSpecs={toolSpecs}
+                context={ctxInfo}
+                onOpenFile={(path) => setOpenFile({ path, root: fileRoot })}
                 onFirstMessage={(text) => touch(activeId, text.slice(0, 40))}
-                onTurnEnd={() => { void refresh(); }}
+                onResync={resyncProgress}
+                onTurnEnd={() => {
+                  void refresh();
+                  void refreshContext(activeId);
+                  setPaneRefresh((v) => v + 1);
+                }}
               />
-            ) : (
+            ) : activeId ? (
               <div className="conv-loading" />
+            ) : (
+              <div className="conv-standby">
+                <img src="/c4e-logo-tight.png" alt="C4E" />
+                <p>没有进行中的任务。新建任务时先给分组起名，产出文件会落在这个分组的文件夹里。</p>
+                <button className="zc-btn primary" onClick={() => setNewTaskOpen(true)}>新建任务</button>
+              </div>
             )}
           </div>
 
@@ -175,7 +298,9 @@ export default function Workspace({ onBack }: Props) {
             <aside className="side-pane">
               <TracePanel
                 sessionId={activeId}
-                onOpenFile={setOpenFile}
+                root={fileRoot}
+                refreshKey={paneRefresh}
+                onOpenFile={(path) => setOpenFile({ path, root: fileRoot })}
                 onToast={showToast}
               />
             </aside>
@@ -190,21 +315,34 @@ export default function Workspace({ onBack }: Props) {
               <button className="icon-btn td-x" onClick={() => setTerminalOpen(false)} title="关闭">×</button>
             </div>
             <div className="td-body">
-              <code>$ workspace ready · {status.model || "deepseek-chat"}</code>
+              <code>$ cd {fileRoot || "workspace"}</code>
               <code className="td-dim">终端接入待实现（PTY / WebSocket）</code>
             </div>
           </section>
         )}
       </div>
 
-      <FileModal path={openFile} onClose={() => setOpenFile(null)} />
+      <FileModal
+        path={openFile?.path || null}
+        root={openFile?.root}
+        onClose={() => setOpenFile(null)}
+      />
+      <NewTaskDialog
+        open={newTaskOpen}
+        root={root}
+        groups={groups}
+        onClose={() => setNewTaskOpen(false)}
+        onCreateGroup={createGroup}
+        onCreateSession={(groupId) => create(groupId)}
+      />
       <SearchPalette
         open={searchOpen}
         sessions={sessions}
+        groups={groups}
         timeLabel={timeLabel}
         onClose={() => setSearchOpen(false)}
         onPick={(id) => { activate(id); setSearchOpen(false); }}
-        onNew={() => { create(); setSearchOpen(false); }}
+        onNew={() => { setSearchOpen(false); setNewTaskOpen(true); }}
       />
       <AutomationPage
         open={automationOpen}

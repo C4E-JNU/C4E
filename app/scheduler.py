@@ -15,9 +15,8 @@ import time
 from datetime import datetime, timedelta
 from typing import Any
 
-from app import db
+from app import db, events, paths, present, snapshot
 from app.agent import stream_events
-from app.config import settings
 from api.recorder import TurnRecorder
 from api.stream_protocol import translate
 
@@ -43,10 +42,19 @@ def next_run_ts(
     return ts
 
 
-def _run_sync(agent, automation: dict[str, Any], session_id: str) -> None:
-    """同步跑一轮：帧流同时喂给录音器，保证过程可回看。"""
+def _run_sync(agent, automation: dict[str, Any], session_id: str, workspace: str) -> None:
+    """同步跑一轮：帧流同时喂给录音器，保证过程可回看。
+
+    与 /api/chat 走同一套：begin_turn → 流 → 事件落库。定时任务的产物同样进
+    产物面板，不然用户只看到一段文字、不知道文件落在哪。
+    """
     prompt = automation["prompt"]
-    recorder = TurnRecorder(session_id, prompt)
+    turn = events.begin_turn(session_id, prompt)
+    recorder = TurnRecorder(session_id, turn["turnId"])
+    token = paths.set_cwd(workspace)
+    ptoken = present.begin()
+    before = snapshot.take(workspace)
+    status = "ok"
     try:
         stream = stream_events(
             agent,
@@ -55,17 +63,33 @@ def _run_sync(agent, automation: dict[str, Any], session_id: str) -> None:
         )
         for frame in translate(stream):
             recorder.feed(frame)
+    except Exception as exc:
+        status = f"error: {exc}"[:200]
+        raise
     finally:
-        recorder.commit()
+        paths.reset_cwd(token)
+        recorder.commit(
+            status=status,
+            presented=present.drain(),
+            changed=[
+                i for i in snapshot.diff(before, snapshot.take(workspace))
+                if i["change"] != "delete"
+            ],
+        )
+        present.reset(ptoken)
 
 
 async def execute(agent, automation: dict[str, Any], *, advance: bool = True) -> str:
+    # 定时任务没有分组概念，落在默认分组；这样产物面板仍然能找到它的输出
+    group = db.ensure_default_group()
     session = db.create_session(
-        title=f"[自动化] {automation['name']}", workspace=settings.workspace
+        title=f"[自动化] {automation['name']}",
+        workspace=group["path"],
+        group_id=group["id"],
     )
     status = "ok"
     try:
-        await asyncio.to_thread(_run_sync, agent, automation, session["id"])
+        await asyncio.to_thread(_run_sync, agent, automation, session["id"], group["path"])
     except Exception as exc:  # 单次失败不能让调度循环退出
         status = f"error: {exc}"[:200]
     if advance:

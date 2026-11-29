@@ -30,8 +30,11 @@ class Settings(BaseSettings):
     # 数据目录
     data_dir: str = "data"
 
-    # 工具边界
-    workspace: str = "."
+    # 默认工作区：分组文件夹都建在它下面（容器里挂到 /workspace）
+    workspace: str = "workspace"
+
+    # 上下文预算：达到 80% 触发摘要压缩（见 agent.py 的 SummarizationMiddleware）
+    context_budget: int = 64000
 
     # 服务
     host: str = "127.0.0.1"

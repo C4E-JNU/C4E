@@ -51,6 +51,11 @@ Apache-2.0 允许商用、修改与闭源分发，条件是保留许可证全文
 本地修改（MIT 允许，保留原版权声明）：`ToolCallCard.tsx` 的界面文案本地化为中文
 （Arguments→参数、Result→结果、Show all→展开全部、Retry→重试等），组件逻辑未改动。
 
+使用状态（2026-11-30）：对话区的工具卡已改为本项目自写的 `components/ToolCard.tsx`
+（按 generic/terminal/diff/search/read/web 六类渲染意图分发，见 `app/tools.py` 的
+`TOOL_SPEC`）。`ToolCallCard.tsx` 与 `ThinkingLoader.tsx` / `DecisionInbox.tsx` 暂留
+在仓库中，供后续审批面板与加载态复用，当前不参与对话渲染。
+
 ## assistant-ui
 
 已于 2026-11-30 移除。ZCode 不使用该库（其 `packages/ui/package.json` 无此依赖），

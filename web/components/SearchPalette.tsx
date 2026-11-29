@@ -1,19 +1,20 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { SessionMeta } from "./useSessions";
+import type { GroupMeta, SessionMeta } from "./useSessions";
 
 type Props = {
   open: boolean;
   sessions: SessionMeta[];
+  groups?: GroupMeta[];
   timeLabel: (ts: number) => string;
   onClose: () => void;
   onPick: (id: string) => void;
   onNew: () => void;
 };
 
-/** Ctrl+K 任务搜索：过滤 + 上下键 + 回车打开 */
-export default function SearchPalette({ open, sessions, timeLabel, onClose, onPick, onNew }: Props) {
+/** Ctrl+K 任务搜索：过滤（任务标题 + 分组名）+ 上下键 + 回车打开 */
+export default function SearchPalette({ open, sessions, groups = [], timeLabel, onClose, onPick, onNew }: Props) {
   const [q, setQ] = useState("");
   const [idx, setIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -26,11 +27,17 @@ export default function SearchPalette({ open, sessions, timeLabel, onClose, onPi
     }
   }, [open]);
 
+  const nameOf = (id?: string | null) => groups.find((g) => g.id === id)?.name || "未分组";
+
   const list = useMemo(() => {
     const k = q.trim().toLowerCase();
     const sorted = [...sessions].sort((a, b) => b.updated - a.updated);
-    return k ? sorted.filter((s) => s.title.toLowerCase().includes(k)) : sorted;
-  }, [sessions, q]);
+    if (!k) return sorted;
+    return sorted.filter(
+      (s) => s.title.toLowerCase().includes(k) || nameOf(s.groupId).toLowerCase().includes(k),
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessions, groups, q]);
 
   useEffect(() => { setIdx(0); }, [q]);
 
@@ -74,7 +81,10 @@ export default function SearchPalette({ open, sessions, timeLabel, onClose, onPi
               onMouseEnter={() => setIdx(i)}
               onClick={() => onPick(s.id)}
             >
-              <span className="pi-title">{s.title}</span>
+              <span className="pi-title">
+                <small className="pi-group">{nameOf(s.groupId)}</small>
+                {s.title}
+              </span>
               <span className="pi-time">{timeLabel(s.updated)}</span>
             </button>
           ))}

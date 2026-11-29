@@ -1,28 +1,51 @@
 "use client";
 
 /**
- * 任务（会话）状态：唯一真相源在后端 SQLite。
+ * 任务（会话）+ 分组（= 项目文件夹）状态：唯一真相源在后端 SQLite。
  *
- * 之前用 localStorage，刷新换设备就丢，置顶/归档/未读也没地方放。
- * ZCode 的做法（services/.../tasksDatabase/schema-v1.ts）是把 tasks 建表，
- * 前端只读后端投影——这里对齐同一条路线。
+ * 分组对照：
+ * - ZCode：task_groups + task_group_members（成员记 workspace_path）
+ * - Cursor / Claude Code：一个会话绑一个工作目录
+ * 这里合并成"分组有名字也有目录，会话继承目录"——所以会话一定要有 groupId。
  *
  * 只保留一个本地键：当前选中的任务 id，这是纯 UI 偏好，不必上云。
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { API_URL } from "./api";
 
 export type SessionMeta = {
   id: string;
   title: string;
+  /** 所属分组（项目文件夹）。历史数据可能为 null（被移出分组） */
+  groupId?: string | null;
+  workspace?: string | null;
   pinned: boolean;
+  /** 全局置顶序：越小越靠前，null 表示未置顶 */
+  pinOrder?: number | null;
   archived: boolean;
   created: number;
   updated: number;
-  /** 运行中标记，后续由 SSE 心跳/状态接口回填 */
+  /** 运行中标记（服务端 running_turns 回填） */
   running?: boolean;
+  runningSince?: number;
 };
+
+export type GroupMeta = {
+  id: string;
+  name: string;
+  /** 分组绑定的文件夹绝对路径 */
+  path: string;
+  color: string;
+  pinned: boolean;
+  pinOrder?: number | null;
+  order: number;
+  taskCount: number;
+  created: number;
+  updated: number;
+};
+
+export type GroupInput = { name: string; path?: string };
 
 const ACTIVE = "c4e.active.v2";
 
@@ -34,6 +57,20 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
   return (await res.json()) as T;
+}
+
+/** 首次加载的重试：后端刚重启时前端不应该永久停在空态 */
+async function withRetry<T>(fn: () => Promise<T>, attempts = 5, delay = 700): Promise<T> {
+  let last: unknown;
+  for (let i = 0; i < attempts; i += 1) {
+    try {
+      return await fn();
+    } catch (e) {
+      last = e;
+      await new Promise((r) => setTimeout(r, delay * (i + 1)));
+    }
+  }
+  throw last;
 }
 
 export function timeLabel(ts: number): string {
@@ -51,68 +88,131 @@ export function timeLabel(ts: number): string {
 export function useSessions() {
   const [sessions, setSessions] = useState<SessionMeta[]>([]);
   const [archived, setArchived] = useState<SessionMeta[]>([]);
+  const [groups, setGroups] = useState<GroupMeta[]>([]);
+  const [root, setRoot] = useState("");
   const [activeId, setActiveId] = useState("");
   const [ready, setReady] = useState(false);
+  /** 连不上后端：侧栏要给出可操作提示，而不是"还没有任务" */
+  const [offline, setOffline] = useState(false);
 
   const refresh = useCallback(async () => {
-    const [a, b] = await Promise.all([
+    const [a, b, g] = await Promise.all([
       jsonFetch<{ sessions: SessionMeta[] }>(`${API_URL.sessions}?archived=0`),
       jsonFetch<{ sessions: SessionMeta[] }>(`${API_URL.sessions}?archived=1`),
+      jsonFetch<{ groups: GroupMeta[]; root: string }>(API_URL.groups),
     ]);
     setSessions(a.sessions);
     setArchived(b.sessions);
+    setGroups(g.groups);
+    setRoot(g.root || "");
+    setOffline(false);
     return a.sessions;
   }, []);
 
-  const create = useCallback(async (title?: string): Promise<string> => {
-    const meta = await jsonFetch<SessionMeta>(API_URL.sessions, {
+  /** 新建分组：不传 path 时后端在默认工作区下建同名文件夹 */
+  const createGroup = useCallback(async (input: GroupInput): Promise<GroupMeta> => {
+    const group = await jsonFetch<GroupMeta>(API_URL.groups, {
       method: "POST",
-      body: JSON.stringify({ title: title || "新任务" }),
+      body: JSON.stringify(input),
     });
-    setSessions((prev) => [meta, ...prev]);
-    setActiveId(meta.id);
-    localStorage.setItem(ACTIVE, meta.id);
-    return meta.id;
+    setGroups((prev) => [...prev, group]);
+    return group;
   }, []);
 
-  // 首次进入：拉列表，恢复上次选中的任务；一个都没有就建一个（对应 ZCode 的新任务态）
+  /** 新建任务必须落在分组里——这是产品规则，不是可选项 */
+  const create = useCallback(
+    async (groupId: string, title?: string): Promise<string> => {
+      if (!groupId) throw new Error("新建任务必须先选择分组");
+      const meta = await jsonFetch<SessionMeta>(API_URL.sessions, {
+        method: "POST",
+        body: JSON.stringify({ title: title || "新任务", groupId }),
+      });
+      setSessions((prev) => [meta, ...prev]);
+      setGroups((prev) =>
+        prev.map((g) => (g.id === groupId ? { ...g, taskCount: g.taskCount + 1 } : g)),
+      );
+      setActiveId(meta.id);
+      localStorage.setItem(ACTIVE, meta.id);
+      return meta.id;
+    },
+    [],
+  );
+
+  const updateGroup = useCallback(
+    async (id: string, body: Partial<GroupInput> & { pinned?: boolean; color?: string }) => {
+      const group = await jsonFetch<GroupMeta>(API_URL.group(id), {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      });
+      setGroups((prev) => prev.map((g) => (g.id === id ? group : g)));
+      await refresh();
+      return group;
+    },
+    [refresh],
+  );
+
+  const removeGroup = useCallback(
+    async (id: string) => {
+      const res = await jsonFetch<{ movedTasks: number }>(API_URL.group(id), {
+        method: "DELETE",
+      });
+      await refresh();
+      return res.movedTasks ?? 0;
+    },
+    [refresh],
+  );
+
+  // 首次进入：拉列表，恢复上次选中的任务。没有任务就保持空态，
+  // 由「新建任务」弹窗强制用户先命名分组——不再偷偷建一个无名空会话。
+  // 后端刚重启时连不上要重试，否则侧栏会永久停在"还没有任务"。
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
-        const list = await refresh();
+        const list = await withRetry(refresh, 5, 700);
         if (!alive) return;
         const saved = localStorage.getItem(ACTIVE);
         const pick = list.find((s) => s.id === saved) || list[0];
         if (pick) {
           setActiveId(pick.id);
           localStorage.setItem(ACTIVE, pick.id);
-        } else {
-          await create();
         }
       } catch {
-        /* 后端没起来时保持空态，不阻塞页面 */
+        if (alive) setOffline(true);
       } finally {
         if (alive) setReady(true);
       }
     })();
+    // 网络恢复 / 切回标签页时补一次，避免用户手动刷新
+    const onWake = () => {
+      void refresh().catch(() => setOffline(true));
+    };
+    window.addEventListener("online", onWake);
+    document.addEventListener("visibilitychange", onWake);
     return () => {
       alive = false;
+      window.removeEventListener("online", onWake);
+      document.removeEventListener("visibilitychange", onWake);
     };
-  }, [refresh, create]);
+  }, [refresh]);
 
   const activate = useCallback((id: string) => {
     setActiveId(id);
     localStorage.setItem(ACTIVE, id);
   }, []);
 
-  const patch = useCallback(async (id: string, body: Partial<Pick<SessionMeta, "title" | "pinned" | "archived">>) => {
-    const meta = await jsonFetch<SessionMeta>(`${API_URL.sessions}/${id}`, {
-      method: "PATCH",
-      body: JSON.stringify(body),
-    });
-    return meta;
-  }, []);
+  const patch = useCallback(
+    async (
+      id: string,
+      body: Partial<Pick<SessionMeta, "title" | "pinned" | "archived">> & { force?: boolean },
+    ) => {
+      return jsonFetch<SessionMeta>(`${API_URL.sessions}/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      });
+    },
+    [],
+  );
 
   const rename = useCallback(
     async (id: string, title: string) => {
@@ -134,9 +234,21 @@ export function useSessions() {
     [patch, refresh],
   );
 
+  const moveToGroup = useCallback(
+    async (id: string, groupId: string) => {
+      await jsonFetch<SessionMeta>(`${API_URL.sessions}/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ groupId }),
+      });
+      await refresh();
+    },
+    [refresh],
+  );
+
   const archive = useCallback(
-    async (id: string, value = true) => {
-      await patch(id, { archived: value });
+    async (id: string, value = true, force = false) => {
+      // 服务端在"这一轮还在跑"时回 409；调用方确认后再带 force 重试
+      await patch(id, { archived: value, force });
       const list = await refresh();
       setActiveId((cur) => {
         if (cur !== id) return cur;
@@ -144,10 +256,8 @@ export function useSessions() {
         if (next) localStorage.setItem(ACTIVE, next);
         return next;
       });
-      // 全部归档后给一个空白任务，避免主区无会话可渲染
-      if (value && list.length === 0) await create();
     },
-    [patch, refresh, create],
+    [patch, refresh],
   );
 
   const remove = useCallback(
@@ -160,9 +270,8 @@ export function useSessions() {
         if (next) localStorage.setItem(ACTIVE, next);
         return next;
       });
-      if (list.length === 0) await create();
     },
-    [refresh, create],
+    [refresh],
   );
 
   const restore = useCallback(
@@ -186,15 +295,35 @@ export function useSessions() {
     );
   }, []);
 
+  const activeSession = useMemo(
+    () => [...sessions, ...archived].find((s) => s.id === activeId) || null,
+    [sessions, archived, activeId],
+  );
+
+  /** 当前任务所属分组：右侧文件面板、头部路径都以它为准 */
+  const activeGroup = useMemo(
+    () => groups.find((g) => g.id === activeSession?.groupId) || null,
+    [groups, activeSession],
+  );
+
   return {
     sessions,
     archived,
+    groups,
+    root,
     activeId,
+    activeSession,
+    activeGroup,
     ready,
+    offline,
     create,
+    createGroup,
+    updateGroup,
+    removeGroup,
     activate,
     rename,
     pin,
+    moveToGroup,
     archive,
     remove,
     restore,

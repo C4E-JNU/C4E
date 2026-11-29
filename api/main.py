@@ -2,45 +2,64 @@
 
 端点：
 - POST   /api/chat                     流式聊天（AI SDK UI Message Stream 协议）
-- GET    /api/sessions                 会话列表（archived / q 过滤）
-- POST   /api/sessions                 新建任务
-- PATCH  /api/sessions/{id}            改名 / 置顶 / 归档
+- GET    /api/sessions                 会话列表（archived / q 过滤，带 running 标记）
+- POST   /api/sessions                 新建任务（必须落在一个分组里）
+- PATCH  /api/sessions/{id}            改名 / 置顶 / 归档（运行中需 force）/ 移动分组
 - DELETE /api/sessions/{id}            软删除
 - POST   /api/sessions/{id}/restore    恢复
-- GET    /api/sessions/{id}/messages   历史消息（刷新后可还原工具过程）
-- GET    /api/status                   运行状态
+- GET    /api/sessions/{id}/messages   历史消息（从事件日志派生）
+- GET    /api/sessions/{id}/events     事件增量（?since=lastSeq，断点续传）
+- GET    /api/sessions/{id}/deliverables  本轮产出物（present 声明 + 轮次 diff）
+- GET    /api/sessions/{id}/context    上下文占用、轮次、落盘文件
+- GET    /api/tools                    工具注册表（含渲染意图）
+- GET    /api/groups                   分组列表（含任务数、绑定目录）
+- POST   /api/groups                   新建分组（不选目录就建在默认工作区下）
+- PATCH  /api/groups/{id}              改名 / 改绑定目录 / 置顶
+- DELETE /api/groups/{id}              移除分组（任务退回未分组）
+- GET    /api/fs/dirs                  本机目录浏览（新建分组时挑文件夹）
+- GET    /api/status                   运行状态（含数据自洽检查）
 - GET    /api/settings / PUT           服务端设置
-- GET    /api/files/*                  工作区文件树 / 读取 / 产物
+- GET    /api/files/*                  分组目录文件树 / 读取 / 产物
 - GET    /api/health                   健康检查
 
 生产级要点：
 - CORS 白名单（不是 *），对齐 Next.js 的 3000 端口
 - agent 单例（checkpointer 有状态），不是每请求新建
-- StreamingResponse 逐帧 yield，不做缓冲；同一帧流双写库（录音器）
+- StreamingResponse 逐帧 yield，不做缓冲；同一帧流落成事件日志
+- 每轮对话把 cwd 切到会话所属分组：工具读写的是这个分组的目录，不是进程根
+- 归档前检查 running_turns：正在跑的轮次不允许静默归档
 """
 from __future__ import annotations
 
 import asyncio
 import json
+import os
+import string
+import subprocess
+import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from app import db
+from app import context as ctx_util
+from app import db, events, paths, present, snapshot
 from app.agent import build_agent, stream_events
 from app.config import settings
 from app.scheduler import execute as run_automation, next_run_ts, scheduler_loop
-from app.tools import TOOLS
+from app.tools import TOOLS, describe_tools
 from .recorder import TurnRecorder
 from .stream_protocol import translate
 from .files import router as files_router
 
 db.init_db()
+# 服务重启后残留的"运行中"记录：超过 6 小时一律视为僵尸
+db.clear_stale_running()
 
 # agent 单例：checkpointer 持有会话状态，必须进程级唯一
 AGENT = build_agent()
@@ -81,15 +100,152 @@ def status():
         "ready": bool(settings.deepseek_api_key),
         "storage": f"sqlite://{settings.sqlite_path}",
         "tools": [t.name for t in TOOLS],
+        "toolSpecs": describe_tools(),
+        "contextBudget": settings.context_budget,
         "usage": USAGE,
+        "running": len(db.running_sessions()),
+        # 数据自洽：分组存在但 workspace 对不上的会话必须是 0 条
+        "integrity": db.audit_membership(),
     }
+
+
+@app.get("/api/tools")
+def tools_index():
+    """工具注册表：前端按 intent 分发卡片，不再硬编码工具名表。"""
+    return {"tools": describe_tools()}
+
+
+# ---------------- 分组（= 项目文件夹） ----------------
+
+def _pick_group(group_id: str | None) -> dict[str, Any]:
+    """拿到一个真实存在的分组；没传就落到默认分组（仅内部调用会走这条）。"""
+    if group_id:
+        group = db.get_group(group_id)
+        if not group:
+            raise HTTPException(status_code=404, detail="group not found")
+        return group
+    return db.ensure_default_group()
+
+
+@app.get("/api/groups")
+def list_groups():
+    return {"groups": db.list_groups(), "root": str(paths.workspace_root())}
+
+
+@app.post("/api/groups")
+async def create_group(request: Request):
+    body = await request.json()
+    name = (body.get("name") or "").strip()
+    if not name:
+        # 产品规则：新建任务必须先命名分组，空名不允许
+        raise HTTPException(status_code=400, detail="分组名称不能为空")
+
+    raw_path = (body.get("path") or "").strip()
+    if raw_path:
+        # 用户自己挑的文件夹：可能是任意位置，建分组时一并确保存在
+        folder = paths.ensure_dir(raw_path)
+    else:
+        # 不选文件夹：默认工作区下建同名目录
+        folder = paths.ensure_dir(paths.default_group_path(name))
+
+    if db.find_group_by_path(str(folder)):
+        raise HTTPException(status_code=409, detail="这个文件夹已经属于另一个分组")
+
+    return db.create_group(name=name, path=str(folder), color=body.get("color") or "gray")
+
+
+@app.patch("/api/groups/{group_id}")
+async def patch_group(group_id: str, request: Request):
+    body = await request.json()
+    if not db.get_group(group_id):
+        raise HTTPException(status_code=404, detail="group not found")
+
+    new_path = body.get("path")
+    if isinstance(new_path, str) and new_path.strip():
+        new_path = str(paths.ensure_dir(new_path.strip()))
+    else:
+        new_path = None
+
+    # 改名不动磁盘：重命名一个分组不该顺手搬用户的文件（主流工具都不这么干）
+    return db.update_group(
+        group_id,
+        name=body.get("name"),
+        path=new_path,
+        color=body.get("color"),
+        pinned=body.get("pinned"),
+    )
+
+
+@app.delete("/api/groups/{group_id}")
+def remove_group(group_id: str):
+    if not db.get_group(group_id):
+        raise HTTPException(status_code=404, detail="group not found")
+    return {"ok": True, "movedTasks": db.delete_group(group_id)}
+
+
+@app.post("/api/groups/{group_id}/open")
+def open_group_folder(group_id: str):
+    """在系统文件管理器里打开分组目录。
+
+    路径来自库里的分组行，不是前端传来的字符串；用参数数组调用，不走 shell。
+    容器/无桌面环境下返回 ok=false，前端退化成显示路径。
+    """
+    group = db.get_group(group_id)
+    if not group:
+        raise HTTPException(status_code=404, detail="group not found")
+    folder = Path(group["path"])
+    if not folder.is_dir():
+        return {"ok": False, "path": str(folder), "error": "文件夹不存在"}
+    try:
+        if sys.platform == "win32":
+            os.startfile(str(folder))  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", str(folder)])
+        else:
+            subprocess.Popen(["xdg-open", str(folder)])
+        return {"ok": True, "path": str(folder)}
+    except Exception as exc:
+        return {"ok": False, "path": str(folder), "error": str(exc)}
+
+
+@app.get("/api/fs/dirs")
+def list_dirs(path: str = ""):
+    """本机目录浏览：新建分组时挑文件夹用。
+
+    只读列目录、不递归，作为 Web 端没有原生目录选择器的替代方案。
+    """
+    try:
+        base = Path(path).expanduser() if path else paths.workspace_root()
+        base = base.resolve()
+        dirs = []
+        for p in sorted(base.iterdir(), key=lambda x: x.name.lower()):
+            if p.is_dir() and not p.name.startswith("."):
+                dirs.append({"name": p.name, "path": str(p)})
+        drives = []
+        if not path:
+            drives = [f"{d}:\\" for d in string.ascii_uppercase if Path(f"{d}:\\").exists()]
+        return {
+            "path": str(base),
+            "parent": str(base.parent) if base.parent != base else "",
+            "items": dirs[:200],
+            "drives": drives,
+        }
+    except Exception as exc:
+        return {"path": path, "items": [], "error": str(exc)}
 
 
 # ---------------- 会话 ----------------
 
 @app.get("/api/sessions")
 def sessions(archived: int = 0, q: str | None = None):
-    return {"sessions": db.list_sessions(archived=bool(archived), q=q)}
+    items = db.list_sessions(archived=bool(archived), q=q)
+    running = db.running_sessions()
+    for s in items:
+        info = running.get(s["id"])
+        s["running"] = info is not None
+        if info:
+            s["runningSince"] = info["startedAt"]
+    return {"sessions": items}
 
 
 @app.post("/api/sessions")
@@ -99,9 +255,11 @@ async def create_session(request: Request):
         body = await request.json()
     except Exception:
         pass
+    group = _pick_group(body.get("groupId"))
     return db.create_session(
         title=body.get("title") or "新任务",
-        workspace=body.get("workspace") or settings.workspace,
+        workspace=group["path"],
+        group_id=group["id"],
     )
 
 
@@ -116,6 +274,15 @@ def get_session(session_id: str):
 @app.patch("/api/sessions/{session_id}")
 async def patch_session(session_id: str, request: Request):
     body = await request.json()
+    # 归档保护：还有一轮在跑就归档，用户会以为结果丢了（DSH 的归档前检查同一语义）
+    if body.get("archived") and not body.get("force") and db.is_running(session_id):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "running",
+                "message": "这一轮还在生成，归档会把它藏起来。要现在归档请确认。",
+            },
+        )
     row = db.update_session(
         session_id,
         title=body.get("title"),
@@ -124,6 +291,10 @@ async def patch_session(session_id: str, request: Request):
     )
     if not row:
         raise HTTPException(status_code=404, detail="session not found")
+    # 移动到别的分组：workspace 一起改，否则下一轮工具还在旧目录里读写
+    if "groupId" in body:
+        group = _pick_group(body.get("groupId"))
+        row = db.move_session(session_id, group["id"], group["path"])
     return row
 
 
@@ -143,7 +314,59 @@ def restore_session(session_id: str):
 
 @app.get("/api/sessions/{session_id}/messages")
 def session_messages(session_id: str):
-    return {"messages": db.list_messages(session_id)}
+    """历史消息 = 事件日志的投影。lastSeq 给前端做增量续传的锚点。"""
+    return {
+        "messages": events.derive_messages(session_id),
+        "lastSeq": events.last_seq(session_id),
+        "running": db.is_running(session_id),
+    }
+
+
+@app.get("/api/sessions/{session_id}/events")
+def session_events(session_id: str, since: int = 0, limit: int = 2000):
+    """事件增量：断线/刷新后按 since=lastSeq 补齐，不用重拉整段历史。
+
+    这是 ZCode（命令 inbox 的 seq）和 DSH（SessionEvent 的 seq）共有的能力。
+    有了它，前端不需要"猜这一轮跑到哪了"——日志到哪就是哪。
+    """
+    items = events.list_events(session_id, since=since, limit=limit)
+    return {
+        "sessionId": session_id,
+        "events": items,
+        "lastSeq": events.last_seq(session_id),
+        "hasMore": len(items) >= limit,
+    }
+
+
+@app.get("/api/sessions/{session_id}/deliverables")
+def session_deliverables(session_id: str):
+    """产物双源：工具声明（present）+ 轮次目录 diff。"""
+    session = db.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="session not found")
+    return {
+        "items": events.deliverables(session_id),
+        "turns": events.turns(session_id),
+    }
+
+
+@app.get("/api/sessions/{session_id}/context")
+def session_context(session_id: str):
+    """上下文占用：给页脚显示"还剩多少额度"，以及解释什么时候会触发压缩。"""
+    session = db.get_session(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="session not found")
+    messages = events.derive_messages(session_id)
+    tokens = ctx_util.count_message_tokens(messages)
+    group = db.group_for_session(session_id)
+    return {
+        "tokens": tokens,
+        "budget": ctx_util.budget(),
+        "ratio": ctx_util.ratio(tokens),
+        "messages": len(messages),
+        "turns": events.turns(session_id),
+        "spills": ctx_util.spill_files(Path(group["path"])) if group else [],
+    }
 
 
 # ---------------- 设置 ----------------
@@ -238,20 +461,38 @@ async def chat(request: Request):
     session_id = body.get("id") or body.get("sessionId") or str(uuid.uuid4())
     user_text = _first_text(messages)
 
-    if not db.get_session(session_id):
-        db.create_session(title=user_text[:40] or "新任务", workspace=settings.workspace)
+    session = db.get_session(session_id)
+    if session:
+        group = db.get_group(session.get("groupId") or "") or db.ensure_default_group()
+    else:
+        group = _pick_group(body.get("groupId"))
+        session = db.create_session(
+            title=user_text[:40] or "新任务",
+            workspace=group["path"],
+            group_id=group["id"],
+        )
+    # 先落 turn/start：浏览器中途关掉，用户消息也不会丢
+    turn = events.begin_turn(session_id, user_text)
     USAGE["requests"] += 1
 
     async def agen():
-        recorder = TurnRecorder(session_id, user_text)
+        box: dict[str, Any] = {"presented": [], "changed": [], "status": "ok"}
+        recorder = TurnRecorder(session_id, turn["turnId"])
         try:
-            async for sse_frame in _async_frames(messages, session_id):
+            async for sse_frame in _async_frames(messages, session_id, group["path"], box):
                 if '"tool-input-available"' in sse_frame:
                     USAGE["tool_calls"] += 1
                 recorder.feed(sse_frame)
                 yield sse_frame
+        except Exception:
+            box["status"] = "error"
+            raise
         finally:
-            recorder.commit()
+            recorder.commit(
+                status=box["status"],
+                presented=box["presented"],
+                changed=box["changed"],
+            )
 
     return StreamingResponse(
         agen(),
@@ -264,18 +505,27 @@ async def chat(request: Request):
     )
 
 
-async def _async_frames(messages: list[dict], session_id: str):
+async def _async_frames(
+    messages: list[dict], session_id: str, workspace: str, box: dict[str, Any]
+):
     """把同步的 LangGraph 流包成异步生成器，避免在事件循环里阻塞。
 
     生产环境应改用 agent.astream()（真异步）；这里用线程池桥接，
     保证 demo 在单进程 uvicorn 下也能流式输出而不卡住其他请求。
-    """
-    import asyncio
 
+    box 是这一轮的"副产品"出口：
+    - presented：工具通过 present.declare() 声明的产出物（ContextVar 只在本线程可见）
+    - changed：轮次前后目录指纹的差异（客观事实，不依赖模型自觉）
+    """
     loop = asyncio.get_running_loop()
     q: asyncio.Queue[str | None] = asyncio.Queue()
 
     def pump():
+        # cwd 必须在这条线程里设置：工具在下一步同一线程内被调用，
+        # ContextVar 才会生效；在主线程 set 对线程池无效。
+        token = paths.set_cwd(workspace)
+        ptoken = present.begin()
+        before = snapshot.take(workspace)
         try:
             # 只传本轮新消息：历史由 checkpointer 按 thread_id 自动恢复，
             # 全量重传会导致消息重复——这是多轮 Agent 最常见的坑。
@@ -286,6 +536,13 @@ async def _async_frames(messages: list[dict], session_id: str):
             err = json.dumps({"type": "error", "errorText": str(exc)}, ensure_ascii=False)
             loop.call_soon_threadsafe(q.put_nowait, f"data: {err}\n\n")
         finally:
+            box["presented"] = present.drain()
+            box["changed"] = [
+                i for i in snapshot.diff(before, snapshot.take(workspace))
+                if i["change"] != "delete"
+            ]
+            present.reset(ptoken)
+            paths.reset_cwd(token)
             loop.call_soon_threadsafe(q.put_nowait, None)
 
     asyncio.create_task(asyncio.to_thread(pump))

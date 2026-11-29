@@ -17,6 +17,7 @@ from typing import Any
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_deepseek import ChatDeepSeek
 from langchain.agents import create_agent
+from langchain.agents.middleware import SummarizationMiddleware
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from .config import settings
@@ -31,6 +32,23 @@ def _build_model():
         temperature=0,
         streaming=True,
     )
+
+
+def _build_middleware():
+    """上下文压缩：用框架自带的摘要中间件，不手写。
+
+    对照 DSH 的 compaction（阈值 0.8、保留 16%）：这里是 LangChain 官方实现，
+    语义一致——超过预算的 80% 就把较早的消息压成一段摘要，只保留最近 20 条。
+    为什么保留"消息条数"而不是"token 比例"：工具结果长短差异极大，按条数保留
+    更可预测；按比例保留容易一次留太少、丢掉刚刚建立的上下文。
+    """
+    return [
+        SummarizationMiddleware(
+            model=_build_model(),
+            trigger=("tokens", int(settings.context_budget * 0.8)),
+            keep=("messages", 20),
+        )
+    ]
 
 
 def _build_checkpointer():
@@ -54,6 +72,7 @@ def build_agent():
     return create_agent(
         model=_build_model(),
         tools=TOOLS,
+        middleware=_build_middleware(),
         checkpointer=_build_checkpointer(),
         system_prompt=settings.system_prompt,
     )

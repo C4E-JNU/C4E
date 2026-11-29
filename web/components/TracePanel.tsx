@@ -7,8 +7,23 @@ import type { FileNode } from "./types";
 type Props = {
   onOpenFile: (path: string) => void;
   onToast: (msg: string) => void;
-  /** 会话 id：切换会话时重新拉取产出 */
+  /** 会话 id：产出物按会话取（present 声明 + 轮次 diff），不是按 mtime 猜 */
   sessionId?: string;
+  /** 当前任务所属分组的目录：右侧「工作区文件 / 所有产物」都按它取数 */
+  root?: string;
+  /** 一轮结束后递增，用于重取产物 */
+  refreshKey?: number;
+};
+
+/** 产物：source=present 是模型主动声明的，source=diff 是轮次快照比对出来的 */
+type Deliverable = {
+  path: string;
+  title: string;
+  kind: string;
+  source: "present" | "diff" | string;
+  change: string;
+  size: number;
+  mtime: number;
 };
 
 const EXT_META: Record<string, { label: string; color: string }> = {
@@ -53,10 +68,10 @@ function ago(ts: number): string {
   return new Date(ts * 1000).toLocaleDateString("zh-CN");
 }
 
-export default function TracePanel({ onOpenFile, sessionId }: Props) {
-  void sessionId;
+export default function TracePanel({ onOpenFile, sessionId, root, refreshKey }: Props) {
   const [tab, setTab] = useState<"产物" | "文件">("产物");
   const [files, setFiles] = useState<FileNode[]>([]);
+  const [deliv, setDeliv] = useState<Deliverable[]>([]);
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
@@ -68,7 +83,7 @@ export default function TracePanel({ onOpenFile, sessionId }: Props) {
   const loadRecent = useCallback(async () => {
     setLoading(true);
     try {
-      const d = await fetch(API_URL.recent()).then((r) => r.json());
+      const d = await fetch(API_URL.recent(root)).then((r) => r.json());
       setFiles(d.items || []);
       setTotal(d.total || 0);
     } catch {
@@ -76,15 +91,30 @@ export default function TracePanel({ onOpenFile, sessionId }: Props) {
     } finally {
       setLoading(false);
     }
-  }, []);
+    // 产物优先看"这一轮给了什么/改了什么"，没声明才退回最近的改动
+    if (sessionId) {
+      try {
+        const d = await fetch(API_URL.deliverables(sessionId), { cache: "no-store" }).then((r) => r.json());
+        setDeliv(d.items || []);
+      } catch {
+        setDeliv([]);
+      }
+    } else {
+      setDeliv([]);
+    }
+  }, [root, sessionId]);
 
+  // 切分组/切任务/一轮结束都要重取：产物是按会话算的，缓存必须失效
   useEffect(() => {
+    setChildren({});
+    setOpen(new Set());
+    setTree([]);
     loadRecent();
-    fetch(API_URL.tree(""))
+    fetch(API_URL.tree("", root))
       .then((r) => r.json())
       .then((d) => setTree(d.items || []))
       .catch(() => {});
-  }, [loadRecent]);
+  }, [loadRecent, root, refreshKey]);
 
   async function toggleDir(node: FileNode) {
     if (open.has(node.path)) {
@@ -93,7 +123,7 @@ export default function TracePanel({ onOpenFile, sessionId }: Props) {
     }
     if (!children[node.path]) {
       try {
-        const d = await fetch(API_URL.tree(node.path)).then((r) => r.json());
+        const d = await fetch(API_URL.tree(node.path, root)).then((r) => r.json());
         setChildren((prev) => ({ ...prev, [node.path]: d.items || [] }));
       } catch {
         setChildren((prev) => ({ ...prev, [node.path]: [] }));
@@ -102,11 +132,21 @@ export default function TracePanel({ onOpenFile, sessionId }: Props) {
     setOpen((prev) => new Set(prev).add(node.path));
   }
 
-  const shown = useMemo(() => {
+  const shownFiles = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return files;
     return files.filter((f) => f.path.toLowerCase().includes(q));
   }, [files, query]);
+
+  const shownDeliv = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return deliv;
+    return deliv.filter(
+      (d) => d.path.toLowerCase().includes(q) || (d.title || "").toLowerCase().includes(q),
+    );
+  }, [deliv, query]);
+
+  const productCount = deliv.length || total;
 
   function renderTree(nodes: FileNode[], depth: number): React.ReactNode {
     return nodes.map((n) => {
@@ -140,10 +180,15 @@ export default function TracePanel({ onOpenFile, sessionId }: Props) {
     <>
       <div className="sp-head">
         <button className={`sp-tab${tab === "产物" ? " on" : ""}`} onClick={() => setTab("产物")}>
-          产物 {total > 0 && <span className="p-count">{total}</span>}
+          产物 {productCount > 0 && <span className="p-count">{productCount}</span>}
         </button>
         <button className={`sp-tab${tab === "文件" ? " on" : ""}`} onClick={() => setTab("文件")}>文件</button>
         <button className="icon-btn sp-x" title="刷新" onClick={loadRecent} style={{ marginLeft: "auto" }}>⟳</button>
+      </div>
+
+      <div className="sp-root" title={root || ""}>
+        <span className="sp-root-ico">▸</span>
+        <span className="sp-root-path">{root || "默认工作区"}</span>
       </div>
 
       <div className="sp-body">
@@ -161,31 +206,66 @@ export default function TracePanel({ onOpenFile, sessionId }: Props) {
         {tab === "产物" && (
           <>
             {loading && <div className="empty-hint">读取中…</div>}
-            {!loading && shown.length === 0 && (
+
+            {/* 一、本次任务声明的产出：present（模型说"这是我给你的"） */}
+            {!loading && shownDeliv.length > 0 && (
+              <>
+                {shownDeliv.map((d) => {
+                  const m = metaOf(d.path);
+                  const dir = d.path.includes("/") ? d.path.slice(0, d.path.lastIndexOf("/")) : "";
+                  return (
+                    <button key={d.path} className="file-row" onClick={() => onOpenFile(d.path)} title={d.path}>
+                      <span className="file-ico" style={{ background: `${m.color}22`, color: m.color }}>{m.label}</span>
+                      <span className="f-name">
+                        {d.title || d.path.split("/").pop()}
+                        <span className={`d-src ${d.source}`}>
+                          {d.source === "present" ? "本轮产出" : d.change === "add" ? "新建" : "已修改"}
+                        </span>
+                        {dir && (
+                          <span style={{ color: "var(--color-foreground-subtlest)", fontSize: 11, marginLeft: 6 }}>
+                            {dir}
+                          </span>
+                        )}
+                      </span>
+                      <span className="f-ext">{sizeLabel(d.size) || ago(d.mtime)}</span>
+                    </button>
+                  );
+                })}
+              </>
+            )}
+
+            {/* 二、兜底：分组目录里最近改过的文件（没声明过产物时才有意义） */}
+            {!loading && shownDeliv.length === 0 && shownFiles.length > 0 && (
+              <>
+                <div className="sp-sub">分组内最近改动</div>
+                {shownFiles.map((f) => {
+                  const m = metaOf(f.name);
+                  const dir = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : "";
+                  return (
+                    <button key={f.path} className="file-row" onClick={() => onOpenFile(f.path)} title={f.path}>
+                      <span className="file-ico" style={{ background: `${m.color}22`, color: m.color }}>{m.label}</span>
+                      <span className="f-name">
+                        {f.name}
+                        {dir && <span style={{ color: "var(--color-foreground-subtlest)", fontSize: 11, marginLeft: 6 }}>{dir}</span>}
+                      </span>
+                      <span className="f-ext">{ago(f.mtime ?? 0)}</span>
+                    </button>
+                  );
+                })}
+              </>
+            )}
+
+            {!loading && shownDeliv.length === 0 && shownFiles.length === 0 && (
               <div className="empty-hint">
-                {files.length === 0 ? "工作区还没有文件" : "没有匹配的文件"}
+                {files.length === 0 ? "这个分组文件夹里还没有产出" : "没有匹配的文件"}
               </div>
             )}
-            {shown.map((f) => {
-              const m = metaOf(f.name);
-              const dir = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : "";
-              return (
-                <button key={f.path} className="file-row" onClick={() => onOpenFile(f.path)} title={f.path}>
-                  <span className="file-ico" style={{ background: `${m.color}22`, color: m.color }}>{m.label}</span>
-                  <span className="f-name">
-                    {f.name}
-                    {dir && <span style={{ color: "var(--color-foreground-subtlest)", fontSize: 11, marginLeft: 6 }}>{dir}</span>}
-                  </span>
-                  <span className="f-ext">{ago(f.mtime ?? 0)}</span>
-                </button>
-              );
-            })}
           </>
         )}
 
         {tab === "文件" && (
           <>
-            {tree.length === 0 && <div className="empty-hint">工作区为空</div>}
+            {tree.length === 0 && <div className="empty-hint">这个分组文件夹是空的</div>}
             {renderTree(tree, 0)}
           </>
         )}
