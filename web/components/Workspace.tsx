@@ -113,7 +113,12 @@ export default function Workspace({ onBack }: Props) {
           activeId={activeId}
           timeLabel={timeLabel}
           onActivate={activate}
-          onNewSession={() => create()}
+          onNewSession={() => {
+            // 当前就是一个还没说话的新任务：不重复建空会话（ZCode 同样是复用空任务）
+            const empty = history?.id === activeId && history.messages.length === 0;
+            if (empty && title === "新任务") return;
+            void create();
+          }}
           onRename={rename}
           onPin={pin}
           onArchive={async (id, value) => { await archive(id, value); showToast(value ? "已归档" : "已取消归档"); }}
