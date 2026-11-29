@@ -10,15 +10,14 @@
 """
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_deepseek import ChatDeepSeek
 from langchain.agents import create_agent
-from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.types import Command, interrupt
 
 from .config import settings
 from .tools import TOOLS
@@ -35,19 +34,19 @@ def _build_model():
 
 
 def _build_checkpointer():
-    """可切换 checkpointer：memory / sqlite / postgres，改环境变量即可。"""
-    kind = settings.checkpointer.lower()
-    if kind == "sqlite":
-        path = Path(settings.sqlite_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        return SqliteSaver.from_conn_string(str(path))
-    if kind == "postgres":
-        if not settings.postgres_dsn:
-            raise ValueError("FW2_CHECKPOINTER=postgres 时必须设置 FW2_POSTGRES_DSN")
-        from langgraph.checkpoint.postgres import PostgresSaver
+    """单一 SQLite checkpointer：WAL 模式，零外部服务，重启不丢会话。
 
-        return PostgresSaver.from_conn_string(settings.postgres_dsn)
-    return InMemorySaver()
+    50 人规模单库足够，不搞多后端切换——那是框架能力，不是产品功能。
+    """
+    path = Path(settings.sqlite_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # 不用 from_conn_string——它返回上下文管理器（反直觉），直接构造拿实例。
+    conn = sqlite3.connect(str(path), check_same_thread=False)
+    # WAL：读写不互相阻塞，崩溃安全，50 人并发绰绰有余
+    conn.execute("PRAGMA journal_mode=WAL")
+    saver = SqliteSaver(conn)
+    saver.setup()  # 首次建表，幂等；不调的话首次 stream 才隐式建，容易踩空
+    return saver
 
 
 def build_agent():

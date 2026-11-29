@@ -3,7 +3,7 @@
 端点：
 - POST /api/chat      流式聊天（AI SDK UI Message Stream 协议）
 - GET  /api/sessions  会话列表
-- GET  /api/status    运行状态（模型、工具数、key 是否就绪）
+- GET  /api/status    运行状态（模型、工具数、key 是否就绪、存储）
 - GET  /api/health    健康检查
 - GET  /              前端页面（Next.js 独立启动时不用）
 
@@ -54,7 +54,7 @@ def status():
     return {
         "model": settings.model,
         "ready": bool(settings.deepseek_api_key),
-        "checkpointer": settings.checkpointer,
+        "storage": f"sqlite://{settings.sqlite_path}",
         "tools": [t.name for t in TOOLS],
         "usage": USAGE,
     }

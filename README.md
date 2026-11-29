@@ -14,9 +14,9 @@ FastAPI  (流式协议翻译层)
    │  stream_mode="messages" → UI Message Stream v1 (SSE)
    ▼
 LangGraph create_agent
-   │  model + tools + checkpointer + middleware
+   │  model + tools + SQLite checkpointer
    ▼
-数据层  memory / SQLite / PostgreSQL（改环境变量切换）
+数据层  SQLite（WAL 模式，单文件，重启不丢）
 ```
 
 ## 一键启动
@@ -41,24 +41,18 @@ bash start.sh    :: macOS / Linux
 |---|---|---|
 | `FW2_MODEL` | 模型，`deepseek:deepseek-chat` | DeepSeek |
 | `FW2_DEEPSEEK_API_KEY` | API key（必填） | 空 |
-| `FW2_CHECKPOINTER` | `memory` / `sqlite` / `postgres` | `memory` |
-| `FW2_POSTGRES_DSN` | PG 连接串 | 空 |
+| `FW2_SQLITE_PATH` | 会话持久化文件 | `data/checkpoints.sqlite` |
 | `FW2_WORKSPACE` | 文件工具工作根 | `.` |
 
-切到真实数据库（可选，需 Docker）：
-
-```bash
-docker compose up -d
-# .env 中设置 FW2_CHECKPOINTER=postgres 和 FW2_POSTGRES_DSN
-```
+数据层只有一种 SQLite（WAL 模式）：零外部服务、重启不丢会话、50 人规模单库够用。不做多后端切换——那是框架能力，不是产品功能。
 
 ## 目录
 
 ```
 app/
-  config.py        pydantic-settings 配置，环境切换
+  config.py        pydantic-settings 配置
   tools.py         6 个 LangChain @tool 工具
-  agent.py         create_agent 工厂 + checkpointer 切换
+  agent.py         create_agent 工厂 + SQLite checkpointer
 api/
   main.py          FastAPI 端点 + SSE 流式响应
   stream_protocol.py  LangGraph 事件 → AI SDK 协议翻译
@@ -74,7 +68,7 @@ tests/
 1. **协议翻译层**（`api/stream_protocol.py`）：AI SDK 官方允许 Python 自定义后端，只要产出兼容的 SSE 帧。这一层把 LangGraph 的 `(chunk, meta)` 翻译成 `text-delta` / `tool-input-available` / `tool-output-available` 等帧。
 2. **多轮靠 checkpointer**：只传本轮新消息，`thread_id = session_id` 自动恢复历史——全量重传会导致消息重复。
 3. **工具轨迹可见**：工具调用和结果作为独立协议帧推送，前端渲染成卡片，这是和"纯聊天框"的本质区别。
-4. **数据层可切换**：三种 checkpointer 同一接口，本地零依赖起步，生产一键切 PG。
+4. **数据层单一 SQLite**：WAL 模式，零外部服务、重启不丢会话。50 人规模单库够用，不做多后端切换——多后端是框架能力，不是产品功能。
 
 ## 测试
 

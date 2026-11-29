@@ -1,7 +1,7 @@
-"""配置：pydantic-settings，环境变量一键切换本地/生产。
+"""配置：pydantic-settings，环境变量驱动。
 
-本地默认零外部服务（内存 checkpointer）；生产只改环境变量即可切到
-Postgres + Redis，代码不动——这是生产级应用的标准做法。
+数据层只有一种 SQLite（WAL），零外部服务、重启不丢会话。
+不为"可切换"而维护多套后端——那是框架能力，不是产品功能。
 """
 from __future__ import annotations
 
@@ -24,10 +24,8 @@ class Settings(BaseSettings):
         "调用工具后基于真实结果回答，不要编造。回答保持简洁。"
     )
 
-    # checkpointer 后端：memory | sqlite | postgres
-    checkpointer: str = "memory"
+    # 会话持久化：单一 SQLite，WAL 模式，零外部服务
     sqlite_path: str = "data/checkpoints.sqlite"
-    postgres_dsn: str = ""
 
     # 数据目录
     data_dir: str = "data"
