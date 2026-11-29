@@ -2,8 +2,12 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "fastWork v2 · 生产级 Agent",
-  description: "LangGraph + FastAPI + AI SDK 生产级全栈智能体",
+  title: "C4E Agent · fastWork v2",
+  description: "C4E 智能体工作台 · LangGraph + FastAPI + AI SDK",
+  icons: {
+    icon: "/favicon.ico",
+    apple: "/c4e-icon.png",
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

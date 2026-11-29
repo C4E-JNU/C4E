@@ -4,6 +4,7 @@
 - POST /api/chat      流式聊天（AI SDK UI Message Stream 协议）
 - GET  /api/sessions  会话列表
 - GET  /api/status    运行状态（模型、工具数、key 是否就绪、存储）
+- GET  /api/files/tree, /api/files/read  工作区文件树与分段读取
 - GET  /api/health    健康检查
 - GET  /              前端页面（Next.js 独立启动时不用）
 
@@ -27,8 +28,10 @@ from app.agent import build_agent, stream_events
 from app.config import settings
 from app.tools import TOOLS
 from .stream_protocol import translate
+from .files import router as files_router
 
 app = FastAPI(title="fastWork-v2 API", version="0.1.0")
+app.include_router(files_router)
 
 app.add_middleware(
     CORSMiddleware,

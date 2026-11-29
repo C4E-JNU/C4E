@@ -71,8 +71,20 @@ app/
 api/
   main.py          FastAPI 端点 + SSE 流式响应
   stream_protocol.py  LangGraph 事件 → AI SDK 协议翻译
+  files.py         工作区文件树 / 分段读取接口
 web/
-  app/page.tsx     useChat 聊天界面 + 工具轨迹卡片
+  app/page.tsx         C4E 主页 ↔ 工作台
+  app/globals.css      全部样式（零 UI 库，加载快）
+  components/
+    Landing.tsx        C4E 大 logo 主页（用户特化）
+    Workspace.tsx      三栏工作台
+    Sidebar.tsx        会话列表 + 工作区文件树
+    ChatStream.tsx     消息流
+    ToolTrace.tsx      工具参数/返回全量卡片（用户特化）
+    TracePanel.tsx     右侧执行轨迹时间线
+    FileModal.tsx      文件悬浮窗（用户特化）
+    api.ts / types.ts
+  public/c4e-logo.png, c4e-icon.png, favicon.ico
 tests/
   test_protocol.py 协议层单测（直接构造事件流，无模型依赖）
   test_api.py      FastAPI 基础端点测试
@@ -88,14 +100,16 @@ workspace/          容器内默认工作区挂载点
 
 1. **协议翻译层**（`api/stream_protocol.py`）：AI SDK 官方允许 Python 自定义后端，只要产出兼容的 SSE 帧。这一层把 LangGraph 的 `(chunk, meta)` 翻译成 `text-delta` / `tool-input-available` / `tool-output-available` 等帧。
 2. **多轮靠 checkpointer**：只传本轮新消息，`thread_id = session_id` 自动恢复历史——全量重传会导致消息重复。
-3. **工具轨迹可见**：工具调用和结果作为独立协议帧推送，前端渲染成卡片，这是和"纯聊天框"的本质区别。
+3. **工具轨迹全量展开（用户特化）**：工具调用和结果作为独立协议帧推送；前端不只显示"已读取某文件"，而是把 `toolCallId`、状态、**完整输入参数**、**完整返回结果**全部展开，右侧执行轨迹面板同步时间线。这是和主流产品摘要式工具卡片的核心差异。
 4. **数据层单一 SQLite**：WAL 模式，零外部服务、重启不丢会话。50 人规模单库够用，不做多后端切换——多后端是框架能力，不是产品功能。
 5. **容器化是主流基线**：Dockerfile + compose 编排前后端；SQLite 的 `.db/-wal/-shm` 同一个命名卷，工作区单独 bind mount，不引入额外服务。
+6. **C4E 品牌与悬浮窗（用户特化）**：复用老项目的大 logo 主页与 C4E 图标；文件查看用居中悬浮窗（带遮罩、ESC 关闭、200 行分段），不占用侧边栏。
 
-## 当前能力边界（主流基线，尚未加特化）
+## 当前能力边界
 
-已落地：6 个基础工具、SQLite 多轮会话、流式协议、前后端骨架、容器化部署。
-尚未落地（后续步骤，均为主流 Agent 标配能力）：上下文压缩、摘要/工作区长期记忆、MCP 客户端、Skill 加载器、`user_id` 隔离、会话列表持久化、真异步 `astream`、前端会话切换/文件上传/设置页。
+已落地：6 个基础工具、SQLite 多轮会话、流式协议、C4E 主页与三栏工作台、工具全量轨迹、文件悬浮窗、会话切换、容器化部署。
+
+尚未落地（后续步骤，均为主流 Agent 标配能力）：上下文压缩、摘要/工作区长期记忆、MCP 客户端、Skill 加载器、`user_id` 隔离、会话列表持久化（当前内存 dict，重启丢失）、真异步 `astream`、文件上传/设置页。
 
 ## 测试
 
