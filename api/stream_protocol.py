@@ -1,7 +1,7 @@
 """LangGraph 事件 → AI SDK UI Message Stream v1 协议帧。
 
 协议来自 AI SDK 官方文档（2026）：
-- 每条帧是 SSE:  data: {json}\\n\\n
+- 每条帧是 SSE:  data: {json}\n\n
 - 响应头必须带 x-vercel-ai-ui-message-stream: v1
 - 帧类型：start / text-start / text-delta / text-end /
           tool-input-start / tool-input-available / tool-output-available /
@@ -15,8 +15,13 @@
   后续 chunk 只带 args 片段（name/id 都是 None）。
 - LangChain 的 chunk.tool_calls 始终是不完整的空 args；完整参数要从
   chunk.tool_call_chunks 逐个累积。
-- 因此策略：用 tool_call_chunks 累积参数，在 tools 节点产出 ToolMessage 时
-  （此时参数已完整）一次性发 tool-input-available + tool-output-available。
+
+多轮工具调用的坑（实测踩到）：
+- `tool_call_chunks[].index` 只在**单轮**内唯一。agent 循环里第二轮又从 0 开始，
+  如果用 index 当累积键，第二轮会覆盖第一轮，且 `_done` 标记残留，
+  导致第二个工具只有 output 没有 input，前端报
+  "No tool invocation found for tool call ID"。
+- 因此累积键必须是 tool_call_id；index 只用来把"无 id 的参数片段"接回本轮的 id。
 """
 from __future__ import annotations
 
@@ -47,13 +52,21 @@ def translate(langgraph_stream: Iterator[tuple], message_id: str | None = None) 
     产出 AI SDK 能直接消费的 SSE 帧序列。
     """
     msg_id = message_id or f"msg_{uuid.uuid4().hex}"
-    text_open = False
-    text_id = f"text_{msg_id}"
     started = False
-    # 工具参数累积：index → {name, id, args_raw}
-    calls: dict[int, dict[str, Any]] = {}
-    # 已发过 available 帧的 call_id（避免重复）
-    completed: set[str] = set()
+
+    text_open = False
+    text_seq = 0
+    text_id = f"text_{msg_id}_0"
+
+    # 深度思考：DeepSeek reasoner 把思维链放在 additional_kwargs.reasoning_content。
+    # 普通 chat 模型没有这一段，帧就不会出现——前端按 part 类型渲染，天然兼容。
+    reasoning_open = False
+    reasoning_id = f"rs_{msg_id}"
+
+    # 工具调用：tool_call_id → {name, raw}
+    calls: dict[str, dict[str, Any]] = {}
+    # 本轮 index → tool_call_id（每轮重置，解决 index 复用）
+    index_to_id: dict[int, str] = {}
 
     def ensure_start():
         nonlocal started
@@ -63,9 +76,11 @@ def translate(langgraph_stream: Iterator[tuple], message_id: str | None = None) 
         return ""
 
     def ensure_text_start():
-        nonlocal text_open
+        nonlocal text_open, text_id, text_seq
         if not text_open:
             text_open = True
+            text_id = f"text_{msg_id}_{text_seq}"
+            text_seq += 1
             return frame({"type": "text-start", "id": text_id})
         return ""
 
@@ -76,39 +91,65 @@ def translate(langgraph_stream: Iterator[tuple], message_id: str | None = None) 
             return frame({"type": "text-end", "id": text_id})
         return ""
 
+    def close_reasoning():
+        nonlocal reasoning_open
+        if reasoning_open:
+            reasoning_open = False
+            return frame({"type": "reasoning-end", "id": reasoning_id})
+        return ""
+
     for chunk, meta in langgraph_stream:
-        # ---- 工具调用：从 tool_call_chunks 累积参数 ----
+        # ---- 工具调用：按 id 累积参数 ----
         if isinstance(chunk, AIMessageChunk):
             tccs = getattr(chunk, "tool_call_chunks", None) or []
             for tcc in tccs:
                 if not isinstance(tcc, dict):
                     tcc = dict(tcc)
                 idx = int(tcc.get("index", 0) or 0)
-                slot = calls.setdefault(idx, {"name": "", "id": "", "raw": ""})
-                if tcc.get("name"):
+                cid = tcc.get("id")
+                if cid:
+                    # 新的一轮 / 新的调用：登记 id，并重置本轮的 index 映射起点
+                    index_to_id[idx] = cid
+                    slot = calls.setdefault(cid, {"name": "", "raw": ""})
+                    if tcc.get("name"):
+                        slot["name"] = tcc["name"]
+                else:
+                    cid = index_to_id.get(idx)
+                    if not cid:
+                        # 没有 id 也没有映射：无法归属，跳过该片段
+                        continue
+                    slot = calls.setdefault(cid, {"name": "", "raw": ""})
+
+                if tcc.get("name") and not slot["name"]:
                     slot["name"] = tcc["name"]
-                if tcc.get("id"):
-                    slot["id"] = tcc["id"]
                 slot["raw"] += tcc.get("args") or ""
 
-        # ---- 工具结果：此时参数已完整，发 available + output ----
+        # ---- 工具结果：先补 input 帧，再发 output ----
         if isinstance(chunk, ToolMessage):
-            call_id = chunk.tool_call_id
-            # 找到对应的累积槽（按 id 匹配，兜底取第一个未完成的）
-            slot = next((s for s in calls.values() if s.get("id") == call_id), None)
+            cid = chunk.tool_call_id
+            slot = calls.get(cid)
             if slot is None:
-                slot = next((s for s in calls.values() if not s.get("_done")), None)
-            if slot is not None and not slot.get("_done"):
+                # 兜底：没有对应 AIMessageChunk（如恢复执行），也要补齐 input 帧，
+                # 否则 AI SDK 会因为"没有对应工具调用"直接报错中断整条流。
+                slot = {"name": "tool", "raw": "", "_synthetic": True}
+                calls[cid] = slot
+
+            if not slot.get("_done"):
                 slot["_done"] = True
-                cid = slot.get("id") or call_id
                 name = slot.get("name") or "tool"
-                args = slot.get("args") or _parse_args(slot.get("raw", ""))
+                raw = slot.get("raw", "")
+                args = _parse_args(raw) if not slot.get("_synthetic") else {}
+
                 s = ensure_start()
+                if s:
+                    yield s
+                s = close_reasoning()
                 if s:
                     yield s
                 s = close_text()
                 if s:
                     yield s
+
                 yield frame({
                     "type": "tool-input-start",
                     "toolCallId": cid,
@@ -120,7 +161,6 @@ def translate(langgraph_stream: Iterator[tuple], message_id: str | None = None) 
                     "toolName": name,
                     "input": args,
                 })
-                completed.add(cid)
 
             output = chunk.content
             try:
@@ -129,12 +169,29 @@ def translate(langgraph_stream: Iterator[tuple], message_id: str | None = None) 
                 parsed = output
             yield frame({
                 "type": "tool-output-available",
-                "toolCallId": call_id,
+                "toolCallId": cid,
                 "output": parsed,
             })
 
-        # ---- 文本增量 ----
-        elif isinstance(chunk, AIMessageChunk) and chunk.content:
+        # ---- 思维链 / 文本增量 ----
+        elif isinstance(chunk, AIMessageChunk):
+            reasoning = (chunk.additional_kwargs or {}).get("reasoning_content")
+            if reasoning:
+                s = ensure_start()
+                if s:
+                    yield s
+                if not reasoning_open:
+                    s = close_text()
+                    if s:
+                        yield s
+                    reasoning_open = True
+                    yield frame({"type": "reasoning-start", "id": reasoning_id})
+                yield frame({
+                    "type": "reasoning-delta",
+                    "id": reasoning_id,
+                    "delta": reasoning,
+                })
+
             text = chunk.content
             if isinstance(text, list):
                 text = "".join(
@@ -142,6 +199,9 @@ def translate(langgraph_stream: Iterator[tuple], message_id: str | None = None) 
                 )
             if text:
                 s = ensure_start()
+                if s:
+                    yield s
+                s = close_reasoning()
                 if s:
                     yield s
                 s = ensure_text_start()
@@ -154,6 +214,9 @@ def translate(langgraph_stream: Iterator[tuple], message_id: str | None = None) 
                 })
 
     # ---- 收尾 ----
+    s = close_reasoning()
+    if s:
+        yield s
     s = close_text()
     if s:
         yield s

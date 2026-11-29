@@ -11,6 +11,8 @@ export type FileNode = {
   name: string;
   path: string;
   type: "dir" | "file";
+  size?: number;
+  mtime?: number;
 };
 
 export type SessionInfo = {

@@ -1,0 +1,335 @@
+"use client";
+
+/**
+ * 对话视图 —— 不使用 assistant-ui。
+ *
+ * 依据：ZCode packages/ui/package.json 里没有 assistant-ui，它用的是
+ * ai@6 的 useChat + 自己那份 ai-elements/message.tsx（源自 vercel/ai-elements）。
+ * 这里照同一条路线：AI SDK useChat 管流与状态，渲染由本项目按 ZCode 的结构拼。
+ */
+
+import { useChat } from "@ai-sdk/react";
+import { DefaultChatTransport, type UIMessage } from "ai";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { API_URL } from "./api";
+import { MessageText } from "./zcode/MessageText";
+import { Reasoning, ReasoningContent, ReasoningTrigger } from "./zcode/ai-elements/reasoning";
+import { ToolCallCard } from "./affectui/ToolCallCard";
+
+type Props = {
+  id: string;
+  model?: string;
+  initialMessages?: UIMessage[];
+  onFirstMessage?: (text: string) => void;
+  onTurnEnd?: () => void;
+  onOpenFile?: (path: string) => void;
+};
+
+const S = (d: string) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7}
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d={d} />
+  </svg>
+);
+
+const ICON = {
+  plus: S("M12 5v14M5 12h14"),
+  arrowUp: S("M12 19V5M6 11l6-6 6 6"),
+  stop: S("M8 8h8v8H8z"),
+  calc: S("M5 3h14v18H5zM8 7h8M8 12h2M12 12h2M16 12h.01M8 16h2M12 16h2M16 16h.01"),
+  files: S("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"),
+  code: S("M8 8 4 12l4 4M16 8l4 4-4 4"),
+  doc: S("M7 3h7l4 4v14H7zM14 3v4h4"),
+};
+
+const CHIPS = [
+  { icon: ICON.calc, label: "算一下", prompt: "帮我算一下 123 乘以 456 等于多少" },
+  { icon: ICON.files, label: "列工作区文件", prompt: "列出当前工作区有哪些文件" },
+  { icon: ICON.code, label: "跑一段代码", prompt: "写一段 Python 计算出前 20 个斐波那契数并运行" },
+  { icon: ICON.doc, label: "读文件总结", prompt: "读取工作区里的 README 并总结要点" },
+];
+
+function greeting(): string {
+  const h = new Date().getHours();
+  if (h < 5) return "夜深了，还在忙吗";
+  if (h < 11) return "早上好，今天想做点什么";
+  if (h < 13) return "中午好，需要我帮点什么";
+  if (h < 18) return "下午好，我们开始吧";
+  if (h < 23) return "晚上好，今天想做点什么";
+  return "夜深了，别忘了休息";
+}
+
+/* ---------------- 单个 part ---------------- */
+
+const TOOL_LABEL: Record<string, string> = {
+  calculator: "计算",
+  files_read: "读取文件",
+  files_list: "列出文件",
+  files_write: "写入文件",
+  search_grep: "搜索内容",
+  code_run_python: "运行代码",
+};
+
+/** 一行摘要，让用户不点开也知道这一步在做什么 */
+function summaryOf(name: string, args: unknown): string {
+  const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
+  switch (name) {
+    case "calculator":
+      return String(a.expression ?? "");
+    case "files_read":
+    case "files_write":
+    case "files_list":
+      return String(a.path ?? ".");
+    case "search_grep":
+      return [a.pattern, a.path].filter(Boolean).join(" · ");
+    default: {
+      const first = Object.values(a)[0];
+      return typeof first === "string" ? first.slice(0, 72) : "";
+    }
+  }
+}
+
+function ToolPart({
+  name,
+  args,
+  result,
+  state,
+}: {
+  name: string;
+  args: unknown;
+  result: unknown;
+  state?: string;
+}) {
+  const running = state === "input-streaming" || state === "input-available" || !state;
+  const failed = state === "output-error";
+  const summary = summaryOf(name, args);
+  return (
+    <ToolCallCard
+      name={TOOL_LABEL[name] || name}
+      summary={summary}
+      status={failed ? "error" : running ? "running" : "success"}
+      args={args}
+      result={result}
+      defaultOpen
+      maxCodeHeight={320}
+    />
+  );
+}
+
+function AssistantParts({ message, onOpenFile }: { message: UIMessage; onOpenFile?: (p: string) => void }) {
+  const streaming = message.parts.some(
+    (p) => p.type === "text" && typeof (p as { state?: string }).state === "string" &&
+      (p as { state?: string }).state === "streaming",
+  );
+
+  return (
+    <>
+      {message.parts.map((part, i) => {
+        const key = `${message.id}-${i}`;
+
+        if (part.type === "text") {
+          return <MessageText key={key} text={part.text} streaming={streaming} onOpenFile={onOpenFile} />;
+        }
+
+        if (part.type === "reasoning") {
+          const p = part as { text: string; state?: string };
+          const isStreaming = p.state === "streaming";
+          return (
+            <Reasoning key={key} isStreaming={isStreaming} defaultOpen={false}>
+              <ReasoningTrigger streamingText={p.text} />
+              <ReasoningContent>{p.text}</ReasoningContent>
+            </Reasoning>
+          );
+        }
+
+        if (part.type === "dynamic-tool" || part.type.startsWith("tool-")) {
+          const p = part as unknown as {
+            type: string;
+            toolName?: string;
+            input?: unknown;
+            output?: unknown;
+            state?: string;
+            errorText?: string;
+          };
+          const name = p.toolName || part.type.replace(/^tool-/, "");
+          return <ToolPart key={key} name={name} args={p.input} result={p.output ?? p.errorText} state={p.state} />;
+        }
+
+        return null;
+      })}
+    </>
+  );
+}
+
+function MessageRow({ message, onOpenFile }: { message: UIMessage; onOpenFile?: (p: string) => void }) {
+  if (message.role === "user") {
+    const text = message.parts
+      .filter((p) => p.type === "text")
+      .map((p) => (p as { text: string }).text)
+      .join("\n");
+    return (
+      <div className="msg user">
+        <div className="bubble-user">{text}</div>
+      </div>
+    );
+  }
+  return (
+    <div className="msg assistant">
+      <div className="msg-avatar"><img src="/c4e-icon.png" alt="" /></div>
+      <div className="msg-body">
+        <AssistantParts message={message} onOpenFile={onOpenFile} />
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- 输入框 ---------------- */
+
+function Composer({
+  value,
+  onChange,
+  onSend,
+  onStop,
+  busy,
+  model,
+  compact,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  onSend: () => void;
+  onStop: () => void;
+  busy: boolean;
+  model?: string;
+  compact?: boolean;
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+  }, [value]);
+
+  return (
+    <div className="composer">
+      <div className="composer-box">
+        <textarea
+          ref={ref}
+          className="composer-input"
+          value={value}
+          rows={compact ? 1 : 2}
+          onChange={(e) => onChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              onSend();
+            }
+          }}
+          placeholder="向 C4E 提问，使用 @ 添加上下文，使用 / 选择命令或能力"
+        />
+        <div className="composer-bar">
+          <button type="button" className="pill" title="添加上下文">{ICON.plus}</button>
+          <button type="button" className="pill">
+            <span className="rec">●</span> 完全访问 ▾
+          </button>
+          <span className="spacer" />
+          <span className="pill model">{(model || "deepseek-chat").split(":").pop()} ▾</span>
+          {busy ? (
+            <button type="button" className="send-btn" title="停止" onClick={onStop}>{ICON.stop}</button>
+          ) : (
+            <button type="button" className="send-btn" title="发送" onClick={onSend} disabled={!value.trim()}>
+              {ICON.arrowUp}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------- 主体 ---------------- */
+
+export default function ChatView({ id, model, initialMessages, onFirstMessage, onTurnEnd, onOpenFile }: Props) {
+  const transport = useMemo(() => new DefaultChatTransport({ api: API_URL.chat }), []);
+  const { messages, sendMessage, status, stop, error } = useChat({
+    id,
+    messages: initialMessages,
+    transport,
+    onFinish: () => onTurnEnd?.(),
+  });
+  const [input, setInput] = useState("");
+
+  const busy = status === "streaming" || status === "submitted";
+  const empty = messages.length === 0;
+
+  const viewportRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages]);
+
+  function send(text?: string) {
+    const t = (text ?? input).trim();
+    if (!t || busy) return;
+    onFirstMessage?.(t);
+    sendMessage({ text: t });
+    setInput("");
+  }
+
+  if (empty) {
+    return (
+      <div className="welcome-wrap">
+        <div className="welcome-hero">
+          <img className="welcome-logo" src="/c4e-logo-tight.png" alt="C4E" draggable={false} />
+          <h1 className="welcome-greet">{greeting()}</h1>
+          <p className="welcome-sub">C4E Agent · 本地工作区 · LangGraph 内核</p>
+        </div>
+        <div className="welcome-compose">
+          <Composer
+            value={input}
+            onChange={setInput}
+            onSend={() => send()}
+            onStop={stop}
+            busy={busy}
+            model={model}
+          />
+          <div className="chips">
+            {CHIPS.map((c) => (
+              <button key={c.label} type="button" className="chip" onClick={() => send(c.prompt)}>
+                {c.icon}
+                <span>{c.label}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <div className="chat-scroll" ref={viewportRef}>
+        <div className="chat-inner">
+          {messages.map((m) => (
+            <MessageRow key={m.id} message={m} onOpenFile={onOpenFile} />
+          ))}
+          {error && (
+            <div className="chat-error">
+              请求失败：{error.message || "请检查后端是否已启动"}
+            </div>
+          )}
+        </div>
+      </div>
+      <Composer
+        value={input}
+        onChange={setInput}
+        onSend={() => send()}
+        onStop={stop}
+        busy={busy}
+        model={model}
+        compact
+      />
+    </>
+  );
+}

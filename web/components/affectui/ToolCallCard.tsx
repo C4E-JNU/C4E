@@ -169,7 +169,7 @@ export function ToolCallCard({
           )}
           {status === "error" && <ErrorIcon />}
           <span className="ui-tclc__time">
-            {status === "error" ? "Failed" : ms != null ? formatMs(ms, status === "running") : null}
+            {status === "error" ? "失败" : ms != null ? formatMs(ms, status === "running") : null}
           </span>
         </span>
         <Chevron />
@@ -181,31 +181,31 @@ export function ToolCallCard({
             {status === "error" && (
               <div className="ui-tclc__error">
                 <ErrorIcon />
-                <p className="ui-tclc__error-text" dir="auto">{error ?? "The tool call failed."}</p>
+                <p className="ui-tclc__error-text" dir="auto">{error ?? "工具调用失败。"}</p>
                 {onRetry && (
                   <button type="button" className="ui-tclc__retry" onClick={onRetry}>
                     <svg viewBox="0 0 16 16" aria-hidden="true">
                       <path d="M2.75 8a5.25 5.25 0 1 0 1.6-3.77" />
                       <path d="M2.5 2.5v2.75h2.75" />
                     </svg>
-                    Retry
+                    重试
                   </button>
                 )}
               </div>
             )}
-            {args !== undefined && <CodeSection label="Arguments" value={args} cap={maxCodeHeight} />}
+            {args !== undefined && <CodeSection label="参数" value={args} cap={maxCodeHeight} />}
             {result !== undefined ? (
-              <CodeSection label="Result" value={result} cap={maxCodeHeight} />
+              <CodeSection label="结果" value={result} cap={maxCodeHeight} />
             ) : status === "running" ? (
               <div className="ui-tclc__section">
                 <div className="ui-tclc__section-head">
-                  <span className="ui-tclc__label">Result</span>
+                  <span className="ui-tclc__label">结果</span>
                 </div>
-                <p className="ui-tclc__pending">Waiting for result…</p>
+                <p className="ui-tclc__pending">等待结果…</p>
               </div>
             ) : null}
             {args === undefined && result === undefined && status === "success" && (
-              <p className="ui-tclc__pending">No arguments or result.</p>
+              <p className="ui-tclc__pending">无参数与结果</p>
             )}
           </div>
         </div>
@@ -342,7 +342,7 @@ function CodeSection({ label, value, cap }: { label: string; value: unknown; cap
       </pre>
       {capped && (
         <button type="button" className="ui-tclc__more" aria-expanded={full} onClick={() => setFull(!full)}>
-          {full ? "Show less" : "Show all"}
+          {full ? "收起" : "展开全部"}
         </button>
       )}
     </div>
@@ -362,8 +362,8 @@ function CopyButton({ text, label }: { text: string; label: string }) {
       type="button"
       className="ui-tclc__copy"
       data-copied={copied || undefined}
-      aria-label={copied ? "Copied" : `Copy ${label}`}
-      title={copied ? "Copied" : `Copy ${label}`}
+      aria-label={copied ? "已复制" : `复制${label}`}
+      title={copied ? "已复制" : `复制${label}`}
       onClick={() => copyText(text).then((ok) => ok && setCopied(true))}
     >
       <svg className="ui-tclc__copy-icon" viewBox="0 0 16 16" aria-hidden="true">

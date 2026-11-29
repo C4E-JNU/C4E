@@ -7,6 +7,8 @@ const config: NextConfig = {
   // 容器化必须：standalone 输出只带运行所需的最小 node_modules
   output: "standalone",
   reactStrictMode: true,
+  // 关掉右下角的开发指示器，避免遮挡界面
+  devIndicators: false,
 };
 
 export default config;
