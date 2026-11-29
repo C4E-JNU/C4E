@@ -9,6 +9,8 @@
   },
   "dependencies": {
     "@ai-sdk/react": "^4.0.188",
+    "@assistant-ui/react": "^0.15.38",
+    "@assistant-ui/react-ai-sdk": "^1.4.25",
     "ai": "^7.0.183",
     "caniuse-lite": "^1.0.30001828",
     "next": "^16.4.0",
