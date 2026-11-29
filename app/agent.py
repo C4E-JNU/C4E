@@ -32,7 +32,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_deepseek import ChatDeepSeek
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from . import memory, settings_store
+from . import memory, permissions, settings_store
 from .config import settings
 from .tools import TOOLS
 
@@ -110,6 +110,10 @@ def _build_middleware(cfg: dict):
         if block:
             parts.append(block)
         return "\n\n".join(parts)
+
+    # 权限守卫：工具执行前统一判定（拒绝时用 ToolMessage 回给模型）。
+    # 放在最后是为了包住前面所有中间件，任何一次工具调用都逃不过。
+    middleware.append(permissions.build_guard())
 
     middleware.append(_prompt)
     return middleware

@@ -346,8 +346,10 @@ export default function Workspace({ onBack }: Props) {
         sessions={sessions}
         groups={groups}
         timeLabel={timeLabel}
+        activeGroupId={activeGroup?.id || null}
         onClose={() => setSearchOpen(false)}
         onPick={(id) => { activate(id); setSearchOpen(false); }}
+        onOpenFile={(path, root) => { setOpenFile({ path, root }); setSearchOpen(false); }}
         onNew={() => { setSearchOpen(false); setNewTaskOpen(true); }}
       />
       <AutomationPage

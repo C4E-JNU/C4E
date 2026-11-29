@@ -28,6 +28,23 @@ export const API_URL = {
   },
   memorySave: `${API_BASE}/memory`,
   automations: `${API_BASE}/automations`,
+  // 权限：会话级模式/审批 + 待授权队列
+  permissions: (sessionId: string) =>
+    `${API_BASE}/permissions?sessionId=${encodeURIComponent(sessionId)}`,
+  permissionsSave: `${API_BASE}/permissions`,
+  approvals: (sessionId?: string) =>
+    `${API_BASE}/approvals${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ""}`,
+  approval: (id: string) => `${API_BASE}/approvals/${encodeURIComponent(id)}`,
+  // 全局搜索：任务 / 消息 / 文件 / 分组；网页搜索单独一条（来源在结果里）
+  search: (q: string, scopes = "sessions,messages,files,groups", groupId?: string, limit = 12) => {
+    const p = new URLSearchParams({ q, scopes, limit: String(limit) });
+    if (groupId) p.set("groupId", groupId);
+    return `${API_BASE}/search?${p}`;
+  },
+  webSearch: (q: string, maxResults = 0) =>
+    `${API_BASE}/web/search?q=${encodeURIComponent(q)}${
+      maxResults ? `&maxResults=${maxResults}` : ""
+    }`,
   fsDirs: (path = "") => `${API_BASE}/fs/dirs?path=${encodeURIComponent(path)}`,
   // root = 会话所属分组的文件夹；文件面板按分组取数，不是全机一个根
   tree: (path: string, root?: string) =>
@@ -47,6 +64,8 @@ export const API_URL = {
 export type ToolSpec = {
   name: string;
   label: string;
+  /** 0 只读 / 1 有副作用 / 2 可执行 arbitrary code */
+  risk?: string;
   /** 6 类渲染意图：generic / terminal / diff / search / read / web */
   intent: "generic" | "terminal" | "diff" | "search" | "read" | "web" | string;
   hint: string;
@@ -105,4 +124,76 @@ export type MemoryData = {
   effective: { text: string; tokens: number; chars: number };
   auto: { turnId: string; text: string; files: number; status: string; at?: number }[];
   values: Record<string, boolean | number | string>;
+};
+
+/** 权限预设：一个选择同时决定沙箱边界与是否打断人（对照 DSH permission-presets） */
+export type PermissionPreset = {
+  mode: "read-only" | "workspace-write" | "danger-full-access";
+  approval: "ask" | "never";
+  name: string;
+  desc: string;
+};
+
+export type Approval = {
+  id: string;
+  sessionId: string;
+  sessionTitle?: string;
+  tool: string;
+  args: Record<string, string>;
+  reason: string;
+  callId: string;
+  createdAt: number;
+  expiresAt: number;
+  risk: number;
+};
+
+export type PermissionState = {
+  sessionId: string;
+  mode: PermissionPreset["mode"];
+  approval: PermissionPreset["approval"];
+  allowTools: string[];
+  preset: string;
+  presets: PermissionPreset[];
+  pending?: Approval[];
+};
+
+export type SearchHit = {
+  kind: "session" | "message" | "file" | "group";
+  id?: string;
+  sessionId?: string;
+  title?: string;
+  group?: string;
+  groupId?: string;
+  path?: string;
+  root?: string;
+  line?: number;
+  snippet?: string;
+  role?: string;
+  at?: number;
+  archived?: boolean;
+  count?: number;
+};
+
+export type SearchResult = {
+  query: string;
+  took: number;
+  total: number;
+  groups: { type: string; label: string; items: SearchHit[] }[];
+  sources: { type: string; label: string; count: number }[];
+};
+
+export type WebSource = {
+  title: string;
+  url: string;
+  snippet?: string;
+  publishedAt?: string | null;
+  provider?: string;
+};
+
+export type WebSearchResult = {
+  query: string;
+  provider: string;
+  sources: WebSource[];
+  count: number;
+  truncated: boolean;
 };

@@ -47,12 +47,15 @@ function str(v: unknown): string {
 function summarize(intent: string, input: Record<string, unknown>): string {
   switch (intent) {
     case "terminal": {
-      const code = str(input.code);
+      const code = str(input.command) || str(input.code);
       const first = code.split("\n").find((l) => l.trim()) || "";
-      return first.trim().slice(0, 60) || "python";
+      return first.trim().slice(0, 72) || "python";
     }
     case "diff": {
       const path = str(input.path);
+      if (input.old != null) {
+        return path ? `${path} · 替换 ${str(input.old).length} 字符` : "";
+      }
       const size = str(input.content).length;
       return path ? `${path}${size ? ` · ${size} 字符` : ""}` : "";
     }
@@ -101,6 +104,21 @@ export default function ToolCard({ name, spec, input, output, state, errorText }
     }
 
     if (intent === "diff") {
+      if (args.old != null) {
+        const before = str(args.old).replace(/\n+$/, "").split("\n");
+        const after = str(args.new).replace(/\n+$/, "").split("\n");
+        return (
+          <>
+            {str(args.path) && <div className="tc-path">{str(args.path)}</div>}
+            <pre className="tc-pre tc-del">
+              {before.slice(0, limit).map((l) => `- ${l}`).join("\n")}
+            </pre>
+            <pre className="tc-pre tc-add">
+              {after.slice(0, limit).map((l) => `+ ${l}`).join("\n")}
+            </pre>
+          </>
+        );
+      }
       const content = str(args.content) || outputText;
       const lines = content.replace(/\n+$/, "").split("\n");
       return (
@@ -149,19 +167,35 @@ export default function ToolCard({ name, spec, input, output, state, errorText }
     }
 
     if (intent === "web") {
-      const urls = Array.from(outputText.matchAll(/https?:\/\/[^\s)"']+/g)).slice(0, 20);
-      return (
-        <>
-          {urls.length > 0 && (
-            <div className="tc-links">
-              {urls.map((u) => (
-                <a key={u[0]} href={u[0]} target="_blank" rel="noreferrer">{u[0]}</a>
-              ))}
-            </div>
-          )}
-          <pre className="tc-pre">{outputText.slice(0, 4000)}</pre>
-        </>
-      );
+      // web_search 返回 {sources:[{title,url,snippet}]}；把来源渲染成可点的清单，
+      // 而不是让用户在一坨 JSON 里找链接。
+      type Src = { title?: string; url: string; snippet?: string; publishedAt?: string };
+      let sources: Src[] = [];
+      let note = "";
+      try {
+        const parsed = JSON.parse(outputText) as { sources?: Src[]; error?: string };
+        sources = parsed.sources || [];
+        note = parsed.error || "";
+      } catch {
+        /* web_fetch 返回的是正文，不是 JSON */
+      }
+      if (sources.length > 0) {
+        return (
+          <div className="tc-sources">
+            {sources.slice(0, 12).map((src, i) => (
+              <a key={src.url + i} className="tc-source" href={src.url} target="_blank" rel="noreferrer">
+                <span className="tc-src-no">{i + 1}</span>
+                <span className="tc-src-txt">
+                  <b>{src.title || src.url}</b>
+                  <small>{host(src.url)}{src.snippet ? ` · ${src.snippet.slice(0, 90)}` : ""}</small>
+                </span>
+              </a>
+            ))}
+          </div>
+        );
+      }
+      if (note) return <div className="tc-empty">{note}</div>;
+      return <pre className="tc-pre">{outputText.slice(0, 4000)}</pre>;
     }
 
     return <pre className="tc-pre">{outputText.slice(0, 4000) || (running ? "调用中…" : "")}</pre>;
@@ -180,6 +214,7 @@ export default function ToolCard({ name, spec, input, output, state, errorText }
         <span className="tc-ico" data-intent={intent}>{ICON[intent] || ICON.generic}</span>
         <span className="tc-label">{label}</span>
         {summary && <span className="tc-sum">{summary}</span>}
+        {spec?.risk === "2" && <span className="tc-risk" title="可执行任意代码，默认需要授权">高风险</span>}
         <span className="tc-state">
           {running ? <span className="tc-dot run" title="执行中" /> :
             failed ? <span className="tc-dot err" title="失败" /> :
@@ -200,4 +235,12 @@ export default function ToolCard({ name, spec, input, output, state, errorText }
       )}
     </div>
   );
+}
+
+function host(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return url;
+  }
 }

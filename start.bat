@@ -21,16 +21,16 @@ if not exist "web\node_modules" (
     popd
 )
 
-echo [3/3] 启动服务...
-echo   后端 API:  http://localhost:8000
-echo   前端页面:  http://localhost:3000
+if not exist "web\out\index.html" (
+    echo [2/3] 构建前端静态产物...
+    pushd web
+    call npm run build:static
+    popd
+)
+
+echo [3/3] 启动服务：http://localhost:8000
+echo   界面与 API 同一个进程，数据在 .\data，工作区在 .\workspace
 echo.
 
-start "fastWork API" cmd /c "uv run uvicorn api.main:app --host 127.0.0.1 --port 8000"
-start "fastWork Web" cmd /c "cd /d %~dp0web && npm run dev"
-
-timeout /t 6 >nul
-start http://localhost:3000
-
-echo 服务已启动。关闭对应的命令行窗口即可停止。
-pause
+start "" http://localhost:8000
+call uv run uvicorn api.main:app --host 127.0.0.1 --port 8000

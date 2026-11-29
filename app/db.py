@@ -101,6 +101,15 @@ CREATE TABLE IF NOT EXISTS memories (
     PRIMARY KEY (scope, ref)
 );
 
+-- 会话级权限策略：覆盖全局默认的沙箱模式/审批策略/允许列表
+CREATE TABLE IF NOT EXISTS session_policy (
+    session_id  TEXT PRIMARY KEY,
+    mode        TEXT,
+    approval    TEXT,
+    allow_tools TEXT NOT NULL DEFAULT '[]',
+    updated_at  REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS automations (
     id            TEXT PRIMARY KEY,
     name          TEXT NOT NULL,
@@ -625,6 +634,52 @@ def clear_stale_running(max_age_seconds: float = 6 * 3600) -> int:
             (time.time() - max_age_seconds,),
         )
         return int(cur.rowcount or 0)
+
+
+# ---------------- 会话级权限策略 ----------------
+
+def get_session_policy(session_id: str) -> dict[str, Any] | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT mode, approval, allow_tools, updated_at FROM session_policy WHERE session_id = ?",
+            (session_id,),
+        ).fetchone()
+    if not row:
+        return None
+    try:
+        allow = json.loads(row["allow_tools"] or "[]")
+    except ValueError:
+        allow = []
+    return {
+        "mode": row["mode"],
+        "approval": row["approval"],
+        "allowTools": allow if isinstance(allow, list) else [],
+        "updatedAt": int(row["updated_at"] * 1000),
+    }
+
+
+def set_session_policy(
+    session_id: str,
+    *,
+    mode: str | None = None,
+    approval: str | None = None,
+    allow_tools: list[str] | None = None,
+) -> dict[str, Any]:
+    """只更新传入的字段；allow_tools 传 None 表示不动，传列表表示整体替换。"""
+    cur = get_session_policy(session_id) or {"mode": None, "approval": None, "allowTools": []}
+    now = time.time()
+    next_mode = cur["mode"] if mode is None else mode
+    next_approval = cur["approval"] if approval is None else approval
+    next_allow = cur["allowTools"] if allow_tools is None else allow_tools
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO session_policy (session_id, mode, approval, allow_tools, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET "
+            "mode = excluded.mode, approval = excluded.approval, "
+            "allow_tools = excluded.allow_tools, updated_at = excluded.updated_at",
+            (session_id, next_mode, next_approval, json.dumps(next_allow, ensure_ascii=False), now),
+        )
+    return get_session_policy(session_id) or {}
 
 
 def save_settings(values: dict[str, Any]) -> dict[str, Any]:

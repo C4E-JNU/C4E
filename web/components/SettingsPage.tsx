@@ -8,8 +8,8 @@ import type { GroupMeta, SessionMeta } from "./useSessions";
 
 export type SettingsSection =
   | "general" | "appearance" | "models" | "browser" | "computer" | "remote" | "shortcuts"
-  | "personalization" | "behavior" | "memory" | "context" | "subagents" | "plugins" | "mcp"
-  | "skills" | "commands" | "hooks"
+  | "personalization" | "behavior" | "memory" | "context" | "permissions" | "web"
+  | "subagents" | "plugins" | "mcp" | "skills" | "commands" | "hooks"
   | "index" | "usage";
 
 type Item = { id: SettingsSection; label: string; icon: string; desc: string; group: string };
@@ -27,6 +27,8 @@ export const SETTINGS_ITEMS: Item[] = [
   { id: "behavior", label: "行为与工具", icon: "⚒", desc: "工具策略、提问与思考展示", group: "Agent 能力" },
   { id: "memory", label: "记忆", icon: "◈", desc: "全局 / 组内 / 单次对话三层记忆，可读可改", group: "Agent 能力" },
   { id: "context", label: "上下文与压缩", icon: "◫", desc: "窗口预算、压缩方式、大结果落盘", group: "Agent 能力" },
+  { id: "permissions", label: "权限与沙箱", icon: "⛨", desc: "只读 / 工作区写入 / 完全访问，审批与命令拒绝列表", group: "Agent 能力" },
+  { id: "web", label: "搜索与网页", icon: "⊕", desc: "搜索提供方、来源数量、抓取边界", group: "Agent 能力" },
   { id: "subagents", label: "子智能体", icon: "⧉", desc: "子智能体模型与工具权限", group: "Agent 能力" },
   { id: "plugins", label: "插件", icon: "▦", desc: "已安装插件与市场源", group: "Agent 能力" },
   { id: "mcp", label: "MCP 服务器", icon: "▤", desc: "MCP 连接与工具发现", group: "Agent 能力" },
@@ -69,7 +71,20 @@ type Props = {
   initial?: string;
   onClose: () => void;
   onToast: (msg: string) => void;
-  status?: { model?: string; ready?: boolean; storage?: string; tools?: string[]; usage?: Record<string, number> };
+  status?: {
+    model?: string;
+    ready?: boolean;
+    storage?: string;
+    tools?: string[];
+    usage?: Record<string, number>;
+    permissions?: {
+      mode: string;
+      approval: string;
+      presets: { mode: string; approval: string; name: string; desc: string }[];
+      pending: number;
+    };
+    web?: { provider: string; configured: boolean; maxResults: number; fetchBytes: number };
+  };
   groups?: GroupMeta[];
   sessions?: SessionMeta[];
   activeSessionId?: string | null;
@@ -104,6 +119,7 @@ export default function SettingsPage({
   const [saving, setSaving] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [ctxInfo, setCtxInfo] = useState<ContextInfo | null>(null);
+  const [testing, setTesting] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -209,6 +225,39 @@ export default function SettingsPage({
       onToast("已保存，下一轮生效");
     } catch {
       onToast("保存失败，请检查内核是否在线");
+    }
+  }
+
+  /** 一次写多个参数：权限预设必须同时改 mode 与 approval，分两次写会出现中间态 */
+  async function savePair(patch: Record<string, unknown>) {
+    setParams((p) => ({ ...p, ...patch }));
+    try {
+      const d = await fetch(API_URL.settings, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settings: patch }),
+      }).then((r) => r.json() as Promise<{ values?: Record<string, unknown> }>);
+      if (d.values) setParams(d.values);
+      onToast("默认权限已更新");
+    } catch {
+      onToast("保存失败，请检查内核是否在线");
+    }
+  }
+
+  async function testWeb() {
+    setTesting(true);
+    try {
+      const r = await fetch(API_URL.webSearch("LangGraph", 3), { cache: "no-store" });
+      const d = await r.json();
+      if (!r.ok) {
+        onToast(d?.detail?.message || "搜索不可用，请检查提供方与密钥");
+      } else {
+        onToast(`搜索可用：${d.provider} 返回 ${d.sources?.length ?? 0} 条来源`);
+      }
+    } catch {
+      onToast("搜索请求失败");
+    } finally {
+      setTesting(false);
     }
   }
 
@@ -547,6 +596,111 @@ export default function SettingsPage({
             </>
           )}
 
+          {section === "permissions" && (
+            <>
+              <Card title="默认权限">
+                <div className="perm-presets">
+                  {(status?.permissions?.presets || []).map((p) => {
+                    const on = params["perm.mode"] === p.mode && params["perm.approval"] === p.approval;
+                    return (
+                      <button
+                        key={p.mode}
+                        className={`perm-card${on ? " on" : ""}`}
+                        onClick={() => savePair({ "perm.mode": p.mode, "perm.approval": p.approval })}
+                      >
+                        <span className={`perm-dot ${p.mode}`} />
+                        <b>{p.name}</b>
+                        <small>{p.desc}</small>
+                        {on && <span className="perm-on">当前默认</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="mem-hint">
+                  这是<b>新任务</b>的默认值。单个任务可以在输入框左下角随时切换，互不影响；
+                  切换会写进该任务的事件日志，事后能查。
+                </div>
+              </Card>
+              <Card title="沙箱与审批参数">
+                <ParamRows
+                  items={schema.filter((i) => i.group === "permission" && ["perm.mode", "perm.approval", "perm.timeout", "perm.allowTools", "perm.denyCommands"].includes(i.key))}
+                  values={params}
+                  onChange={saveParam}
+                />
+              </Card>
+              <Card title="命令执行">
+                <ParamRows
+                  items={schema.filter((i) => i.group === "permission" && i.key.startsWith("shell."))}
+                  values={params}
+                  onChange={saveParam}
+                />
+                <div className="zc-empty">
+                  命令由权限守卫统一拦截：只读模式直接拒绝，工作区写入与完全访问按审批策略询问。
+                  拒绝列表是最后一道闸，不是容器级隔离。
+                </div>
+              </Card>
+              <Card title="数据边界">
+                <Row label="写盘范围" desc="工作区写入模式下的边界">
+                  <code className="zc-code">当前分组文件夹</code>
+                </Row>
+                <Row label="越界访问" desc="绝对路径 / ../ 逃逸">
+                  <span className="zc-badge">默认拒绝</span>
+                </Row>
+                <Row label="审批记录" desc="每次允许/拒绝都进事件日志">
+                  <span className="zc-muted">可在任务轨迹里回看</span>
+                </Row>
+              </Card>
+            </>
+          )}
+
+          {section === "web" && (
+            <>
+              <Card title="搜索提供方">
+                <Row label="当前状态" desc="提供方决定来源质量与是否需要密钥">
+                  <span className={`zc-badge${status?.web?.configured ? " ok" : ""}`}>
+                    {status?.web?.provider || String(params["web.provider"] || "bing")}
+                  </span>
+                </Row>
+                <ParamRows
+                  items={schema.filter((i) => i.group === "web")}
+                  values={params}
+                  onChange={saveParam}
+                />
+                <div className="mem-actions">
+                  <button className="zc-btn primary" onClick={testWeb} disabled={testing}>
+                    {testing ? "测试中…" : "测试搜索"}
+                  </button>
+                  <span className="mem-hint">用「LangGraph」跑一次，检查来源是否返回。</span>
+                </div>
+              </Card>
+              <Card title="结果里的来源">
+                <ol className="mem-order">
+                  <li><b>标题</b><span>提供方返回的页面标题，缺失时用域名兜底。</span></li>
+                  <li><b>URL</b><span>可点击回到原文；模型引用时必须保留。</span></li>
+                  <li><b>摘要</b><span>提供方给出的片段，用来判断是否值得打开。</span></li>
+                  <li><b>时间</b><span>发布时间（有则显示），用于判断信息新旧。</span></li>
+                </ol>
+                <div className="zc-empty">
+                  搜索面板的「网页」页与工具调用卡都用同一份来源结构——不存在"界面有来源、模型没来源"的两套数据。
+                </div>
+              </Card>
+              <Card title="抓取边界">
+                <Row label="协议" desc="只允许公开 HTTP(S)">
+                  <span className="zc-muted">http / https</span>
+                </Row>
+                <Row label="内网地址" desc="私有网段、环回、链路本地">
+                  <span className="zc-badge">拒绝</span>
+                </Row>
+                <Row label="重定向" desc="逐跳重新校验目标地址">
+                  <span className="zc-muted">最多 3 跳</span>
+                </Row>
+                <Row label="响应体" desc="超过上限截断，不无限下载">
+                  <span className="zc-muted">{Number(params["web.fetchBytes"] || 0).toLocaleString()} 字节</span>
+                </Row>
+              </Card>
+            </>
+          )}
+
           {section === "personalization" && (
             <>
               <Card title="自定义指令">
@@ -581,8 +735,10 @@ export default function SettingsPage({
                   <option>中文</option><option>English</option>
                 </select>
               </Row>
-              <Row label="权限模式" desc="全量放行或每次确认">
-                <Segmented value={s.permission} options={[["ask", "逐次确认"], ["full", "全量放行"]]} onChange={(v) => patch({ permission: v as "full" | "ask" })} />
+              <Row label="权限模式" desc="沙箱边界与审批策略是一组真实设置，不是本地开关">
+                <button className="zc-btn" onClick={() => go("permissions")}>
+                  打开「权限与沙箱」
+                </button>
               </Row>
             </Card>
           )}

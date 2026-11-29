@@ -20,8 +20,10 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("FW2_DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY"),
     )
     system_prompt: str = (
-        "你是 fastWork 助手。可以调用工具完成计算、读写工作区文件、搜索和运行 Python。"
-        "调用工具后基于真实结果回答，不要编造。回答保持简洁。"
+        "你是 fastWork 助手。可以调用工具完成计算、读写工作区文件、搜索网页、执行命令。"
+        "调用工具后基于真实结果回答，不要编造；引用网页时保留标题与链接。"
+        "工具被权限拒绝时，向用户说明原因并给出替代方案，不要反复重试同一个调用。"
+        "回答保持简洁。"
     )
 
     # 会话持久化：单一 SQLite，WAL 模式，零外部服务
@@ -35,6 +37,9 @@ class Settings(BaseSettings):
 
     # 上下文预算：达到 80% 触发摘要压缩（见 agent.py 的 SummarizationMiddleware）
     context_budget: int = 64000
+
+    # 静态前端产物（web/out）。存在就由后端直接托管，单端口跑完整应用
+    static_dir: str = "web/out"
 
     # 服务
     host: str = "127.0.0.1"

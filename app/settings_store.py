@@ -50,6 +50,35 @@ DEFAULTS: dict[str, Any] = {
     "ctx.spillHead": 24,
     "ctx.spillTail": 8,
 
+    # 权限与沙箱
+    "perm.mode": "workspace-write",   # read-only | workspace-write | danger-full-access
+    "perm.approval": "ask",           # ask | never
+    "perm.timeout": 120,              # 等用户授权的秒数，超时按拒绝处理
+    "perm.allowTools": "",            # 逗号分隔：这些工具不再逐次询问
+    "perm.denyCommands": """rm -rf /
+rm -rf /*
+format c:
+format d:
+mkfs
+:(){ :|:& };:
+shutdown
+reboot
+diskpart
+reg delete hklm
+del /f /s /q c:
+rd /s /q c:""",
+
+    # 命令执行
+    "shell.timeout": 60,
+    "shell.maxOutput": 20000,
+
+    # 联网搜索与抓取
+    "web.provider": "bing",           # bing | searxng | tavily | exa | off
+    "web.apiKey": "",
+    "web.baseUrl": "",
+    "web.maxResults": 8,
+    "web.fetchBytes": 1500000,
+
     # 模型
     "model.name": settings.model.split(":", 1)[-1],
     "model.temperature": 0.0,
@@ -146,6 +175,81 @@ SCHEMA: list[dict[str, Any]] = [
     {
         "key": "ctx.spillTail", "group": "context", "kind": "int",
         "label": "回传尾部行数", "min": 0, "max": 100, "step": 2, "unit": "行",
+    },
+    # 权限与沙箱
+    {
+        "key": "perm.mode", "group": "permission", "kind": "enum",
+        "label": "沙箱模式",
+        "desc": "只读：禁止写盘与命令；工作区写入：只能改当前分组目录；完全访问：不设文件边界。",
+        "options": [
+            ["read-only", "只读"],
+            ["workspace-write", "工作区写入"],
+            ["danger-full-access", "完全访问"],
+        ],
+    },
+    {
+        "key": "perm.approval", "group": "permission", "kind": "enum",
+        "label": "审批策略",
+        "desc": "「逐次询问」会在高风险动作前停下来等你；「从不询问」直接拒绝这些动作（不会静默放行）。",
+        "options": [["ask", "逐次询问"], ["never", "从不询问"]],
+    },
+    {
+        "key": "perm.timeout", "group": "permission", "kind": "int",
+        "label": "授权等待上限", "min": 30, "max": 600, "step": 10, "unit": "秒",
+        "desc": "超时按拒绝处理（fail-closed），工具线程不会一直挂着。",
+    },
+    {
+        "key": "perm.allowTools", "group": "permission", "kind": "text", "advanced": True,
+        "label": "免询问工具",
+        "desc": "逗号分隔的工具名，例如 files_write,web_search。只跳过询问，不能突破只读模式。",
+    },
+    {
+        "key": "perm.denyCommands", "group": "permission", "kind": "text", "advanced": True,
+        "label": "命令拒绝列表",
+        "desc": "每行一条，命中任一子串就拒绝执行（大小写不敏感）。这是最后一道闸，不是沙箱替代品。",
+    },
+    {
+        "key": "shell.timeout", "group": "permission", "kind": "int",
+        "label": "命令超时", "min": 5, "max": 600, "step": 5, "unit": "秒",
+        "desc": "超时会杀掉整个进程树，避免留下后台进程。",
+    },
+    {
+        "key": "shell.maxOutput", "group": "permission", "kind": "int",
+        "label": "命令输出上限", "min": 2000, "max": 60000, "step": 1000, "unit": "字符",
+        "desc": "超过就截断；更大的结果建议重定向到文件再用 files_read 分段读。",
+    },
+    # 联网
+    {
+        "key": "web.provider", "group": "web", "kind": "enum",
+        "label": "搜索提供方",
+        "desc": "Bing 用 RSS，无需密钥；SearXNG 适合自建；Tavily / Exa 需要 API Key。",
+        "options": [
+            ["bing", "Bing（无需密钥）"],
+            ["searxng", "SearXNG（自建）"],
+            ["tavily", "Tavily"],
+            ["exa", "Exa"],
+            ["off", "关闭联网"],
+        ],
+    },
+    {
+        "key": "web.apiKey", "group": "web", "kind": "text", "advanced": True,
+        "label": "API Key",
+        "desc": "Tavily / Exa 用。只存在本机 SQLite，不会写进日志。",
+    },
+    {
+        "key": "web.baseUrl", "group": "web", "kind": "text", "advanced": True,
+        "label": "SearXNG 地址",
+        "desc": "例如 http://127.0.0.1:8888；实例需要开启 JSON 输出。",
+    },
+    {
+        "key": "web.maxResults", "group": "web", "kind": "int",
+        "label": "每次搜索来源数", "min": 1, "max": 20, "step": 1, "unit": "条",
+        "desc": "来源越多上下文越贵。默认 8 条足够回答多数问题。",
+    },
+    {
+        "key": "web.fetchBytes", "group": "web", "kind": "int",
+        "label": "网页抓取上限", "min": 100000, "max": 5000000, "step": 100000, "unit": "字节",
+        "desc": "只抓公开 HTTP(S)，私有/环回地址会被拒绝（SSRF 防护）。",
     },
     # 模型
     {

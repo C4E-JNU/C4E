@@ -53,6 +53,8 @@ def _run_sync(agent, automation: dict[str, Any], session_id: str, group: dict[st
     turn = events.begin_turn(session_id, prompt)
     recorder = TurnRecorder(session_id, turn["turnId"])
     token = paths.set_cwd(workspace)
+    stoken = permissions.set_session(session_id)
+    tools.reset_reads()
     ptoken = present.begin()
     mtoken = memory.set_block(memory.compose(session_id, group["id"])["text"])
     before = snapshot.take(workspace)
@@ -91,6 +93,9 @@ async def execute(agent_factory, automation: dict[str, Any], *, advance: bool = 
         workspace=group["path"],
         group_id=group["id"],
     )
+    # 无人值守：审批策略固定为 never，高风险动作直接拒绝而不是挂 2 分钟等授权。
+    # 需要跑命令的自动化，请在任务里用"立即运行"并手动授权，或把默认模式调到完全访问。
+    db.set_session_policy(session["id"], approval="never")
     status = "ok"
     try:
         # 每轮取一次：设置页改过模型/压缩参数时，定时任务也要用新配置

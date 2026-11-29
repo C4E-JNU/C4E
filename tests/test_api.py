@@ -14,7 +14,7 @@ def test_health_and_status():
     assert client.get("/api/health").json()["ok"] is True
     st = client.get("/api/status").json()
     assert st["model"] == "deepseek:deepseek-chat"
-    assert len(st["tools"]) == 7
+    assert len(st["tools"]) == 11
     assert "ready" in st  # 取代旧的 offline：现在只报告 key 是否就绪
     # 数据自洽：任何"分组存在但 workspace 对不上"的会话都是 bug
     assert st["integrity"] == []
@@ -446,5 +446,195 @@ def test_context_params_control_trigger_and_spill(monkeypatch, tmp_path):
         db.save_settings({"ctx.spill": False})
         off = context.spill("custom", big)
         assert "落盘已关闭" in off and "已落盘" not in off
+    finally:
+        reset_cwd(token)
+
+
+# ---------------- 权限 / 审批 / 搜索 ----------------
+
+def _fresh(monkeypatch, tmp_path, name):
+    from app import db
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "sqlite_path", str(tmp_path / f"{name}.sqlite"))
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path / "data"))
+    monkeypatch.setattr(settings, "workspace", str(tmp_path / "ws"))
+    db.init_db()
+    return db
+
+
+def test_permission_modes_are_real_boundaries(monkeypatch, tmp_path):
+    """只读是硬边界；工作区写入限制绝对路径；完全访问才放开。"""
+    from app import permissions
+
+    _fresh(monkeypatch, tmp_path, "perm")
+    sid = client.post("/api/sessions", json={"title": "权限"}).json()["id"]
+
+    # 默认 workspace-write + ask：写相对路径放行，命令要问
+    assert permissions.evaluate(sid, "files_write", {"path": "a.md"})[0] == "allow"
+    assert permissions.evaluate(sid, "shell_run", {"command": "echo hi"})[0] == "ask"
+    assert permissions.evaluate(sid, "files_write", {"path": "C:/Windows/x.txt"})[0] == "deny"
+
+    # 只读：写与执行都直接拒绝，不给"问一下"的机会
+    permissions.set_policy(sid, mode="read-only")
+    assert permissions.evaluate(sid, "files_write", {"path": "a.md"})[0] == "deny"
+    assert permissions.evaluate(sid, "shell_run", {"command": "echo hi"})[0] == "deny"
+    assert permissions.evaluate(sid, "files_read", {"path": "a.md"})[0] == "allow"
+
+    # 完全访问 + never：不设边界，也不再问；ask 会被策略直接拒
+    permissions.set_policy(sid, mode="danger-full-access", approval="never")
+    assert permissions.evaluate(sid, "shell_run", {"command": "echo hi"})[0] == "deny"
+    assert "从不询问" in permissions.evaluate(sid, "shell_run", {"command": "echo hi"})[1]
+
+
+def test_allowlist_skips_ask_but_not_read_only(monkeypatch, tmp_path):
+    """白名单只跳过询问，不能突破只读——否则只读是假的。"""
+    from app import permissions
+
+    _fresh(monkeypatch, tmp_path, "allow")
+    sid = client.post("/api/sessions", json={"title": "白名单"}).json()["id"]
+    permissions.set_policy(sid, mode="workspace-write", allow_tools=["shell_run"])
+    assert permissions.evaluate(sid, "shell_run", {"command": "echo hi"})[0] == "allow"
+
+    permissions.set_policy(sid, mode="read-only")
+    assert permissions.evaluate(sid, "shell_run", {"command": "echo hi"})[0] == "deny"
+
+
+def test_approval_roundtrip_grants_session(monkeypatch, tmp_path):
+    """审批：请求 → 队列可见 → 允许本会话 → 结果回传 + 白名单落库 + 审计两条。"""
+    import threading
+    import time
+
+    from app import events, permissions
+
+    _fresh(monkeypatch, tmp_path, "appr")
+    sid = client.post("/api/sessions", json={"title": "审批"}).json()["id"]
+    permissions.set_policy(sid, mode="danger-full-access", approval="ask")
+
+    box: dict[str, str] = {}
+
+    def worker():
+        box["outcome"] = permissions.request_approval(sid, "shell_run", {"command": "echo hi"}, "测试", "call-1")
+
+    t = threading.Thread(target=worker)
+    t.start()
+
+    item = None
+    for _ in range(50):
+        pending = permissions.pending(sid)
+        if pending:
+            item = pending[0]
+            break
+        time.sleep(0.05)
+    assert item and item["tool"] == "shell_run" and item["args"]["command"] == "echo hi"
+
+    assert client.post(f"/api/approvals/{item['id']}", json={"decision": "allow-session"}).json()["ok"]
+    t.join(5)
+    assert box["outcome"] == "allowed-once"
+
+    policy = permissions.policy_of(sid)
+    assert "shell_run" in policy["allowTools"]
+    kinds = [e["type"] for e in permissions.audit(sid)]
+    assert "approval/asked" in kinds and "approval/decided" in kinds
+    assert client.get("/api/approvals", params={"sessionId": sid}).json()["pending"] == []
+
+
+def test_permission_api_persists_per_session(monkeypatch, tmp_path):
+    _fresh(monkeypatch, tmp_path, "permapi")
+    sid = client.post("/api/sessions", json={"title": "接口"}).json()["id"]
+
+    before = client.get("/api/permissions", params={"sessionId": sid}).json()
+    assert before["mode"] == "workspace-write" and len(before["presets"]) == 3
+
+    after = client.put(
+        "/api/permissions",
+        json={"sessionId": sid, "mode": "read-only", "approval": "ask"},
+    ).json()
+    assert after["mode"] == "read-only" and after["preset"] == "read-only"
+
+    again = client.get("/api/permissions", params={"sessionId": sid}).json()
+    assert again["mode"] == "read-only"
+    assert client.put("/api/permissions", json={"sessionId": sid, "mode": "nope"}).status_code == 400
+
+
+def test_search_covers_messages_and_files(monkeypatch, tmp_path):
+    """搜索必须命中消息正文与文件内容，而不是只过滤标题。"""
+    from app import events, search
+
+    db = _fresh(monkeypatch, tmp_path, "search")
+    folder = tmp_path / "ws" / "搜索组"
+    folder.mkdir(parents=True)
+    group = client.post("/api/groups", json={"name": "搜索组", "path": str(folder)}).json()
+    sid = client.post("/api/sessions", json={"groupId": group["id"], "title": "搜索会话"}).json()["id"]
+    events.begin_turn(sid, "帮我找一下时空裂隙的资料")
+    events.append(sid, "t1", "part/text", {"text": "时空裂隙是一种假设结构"})
+    (folder / "notes.md").write_text("这里也提到时空裂隙\n第二行", encoding="utf-8")
+
+    d = search.search("时空裂隙", group_id=group["id"])
+    kinds = {g["type"]: g["items"] for g in d["groups"]}
+    assert kinds["message"][0]["sessionId"] == sid
+    assert any(i["path"] == "notes.md" for i in kinds["file"])
+    assert any(s["type"] == "message" and s["count"] > 0 for s in d["sources"])
+    assert client.get("/api/search", params={"q": "时空裂隙", "groupId": group["id"]}).json()["total"] >= 2
+
+
+def test_web_search_returns_sources_and_truncates(monkeypatch):
+    """搜索结果是"来源清单"：有条数上限，且每条都有可点的 URL。"""
+    from app import web
+
+    monkeypatch.setattr(
+        web,
+        "_search_bing",
+        lambda q, n: [
+            {"title": f"结果{i}", "url": f"https://example.com/{i}", "snippet": "摘要", "provider": "bing"}
+            for i in range(5)
+        ],
+    )
+    d = web.search("任意", 3)
+    assert d["count"] == 3 and d["truncated"] is True
+    assert all(s["url"].startswith("https://") for s in d["sources"])
+    text = web.format_search(d)
+    assert "https://example.com/0" in text and "不要编造来源" in text
+
+
+def test_fetch_blocks_private_addresses(monkeypatch, tmp_path):
+    """SSRF 防线：本机/内网地址在发起请求前就被拒绝。"""
+    from app import web
+
+    _fresh(monkeypatch, tmp_path, "ssrf")
+    for bad in ("http://127.0.0.1:8000/", "http://localhost/admin", "file:///etc/passwd"):
+        try:
+            web.fetch(bad)
+        except web.WebError as exc:
+            assert exc.code in ("WEB_BLOCKED_URL", "WEB_INVALID_URL")
+        else:
+            raise AssertionError(f"应当拒绝 {bad}")
+
+
+def test_shell_denylist_and_output(monkeypatch, tmp_path):
+    from app import shell, tools
+    from app.paths import reset_cwd, set_cwd
+
+    _fresh(monkeypatch, tmp_path, "shell")
+    token = set_cwd(tmp_path)
+    try:
+        denied = shell.run("rm -rf /")
+        assert denied["ok"] is False and denied["code"] == "COMMAND_DENIED"
+
+        ok = shell.run("echo fw2-shell")
+        assert ok["ok"] is True and "fw2-shell" in str(ok["output"])
+
+        # read-before-edit：没读就改，直接拒绝（避免凭想象覆盖文件）
+        (tmp_path / "a.txt").write_text("hello", encoding="utf-8")
+        blocked = tools.files_edit.invoke({"path": "a.txt", "old": "hello", "new": "hi"})
+        assert "files_read" in blocked
+        tools.files_read.invoke({"path": "a.txt"})
+        done = tools.files_edit.invoke({"path": "a.txt", "old": "hello", "new": "hi"})
+        assert "已修改" in done and (tmp_path / "a.txt").read_text(encoding="utf-8") == "hi"
+
+        # 读取侧保护：密钥文件不允许进上下文
+        (tmp_path / ".env").write_text("DEEPSEEK_API_KEY=sk-secret", encoding="utf-8")
+        guarded = tools.files_read.invoke({"path": ".env"})
+        assert "拒绝读取" in guarded and "sk-secret" not in guarded
     finally:
         reset_cwd(token)

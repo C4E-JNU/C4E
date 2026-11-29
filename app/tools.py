@@ -1,6 +1,6 @@
 """工具集：LangGraph 1.x 原生 @tool 装饰器 + 渲染意图声明。
 
-两个关键设计：
+三个关键设计：
 
 1. **渲染意图（intent）而不是"一个工具一个卡片组件"**
    对照 DSH：工具只声明 6 类渲染意图 generic / terminal / diff / search / read / web，
@@ -12,18 +12,25 @@
    工具返回超过阈值就写进 `.spill/`，只回传首尾 + 路径。模型需要细节时自己
    用 files_read 去读——比"直接截断丢中间"更诚实，也比"全塞进上下文"更省。
 
+3. **权限不写在工具里**
+   每个工具只描述"我要做什么"。能不能做、要不要问人，由 permissions.py 的
+   守卫中间件统一判定（对照 DSH 的 tools/pre-execute 瀑布）。
+   工具自己写 if 判断权限，迟早会漏掉一个。
+
 产出物声明：写文件的工具会调用 present.declare()，这一轮的"产物"因此有语义，
 而不是"按修改时间倒序列目录"。
 """
 from __future__ import annotations
 
 import ast
+import json
 import operator
+import threading
 from pathlib import Path
 
 from langchain_core.tools import tool
 
-from . import context, present
+from . import context, permissions, present, shell, web
 from .paths import current_cwd, resolve_in
 
 _OPS = {
@@ -35,6 +42,35 @@ _OPS = {
     ast.USub: operator.neg,
     ast.UAdd: operator.pos,
 }
+
+# 本轮已经读过的文件：编辑前必须先读（DSH / Claude Code 的 read-before-edit 语义）。
+# 不这样做，模型会凭想象改文件，把没看到的内容覆盖掉。
+#
+# 为什么不用 ContextVar：工具在 LangGraph 的 tool 节点里执行，框架会用
+# copy_context() 隔离每次调用，工具内部 set() 的 ContextVar 出了调用就丢了。
+# 这里按"会话/工作目录"存一个集合，并用锁保护——同一轮内跨多次工具调用可见。
+_READS: dict[str, set[str]] = {}
+_READS_LOCK = threading.Lock()
+
+
+def _read_key() -> str:
+    sid = permissions.current_session()
+    return sid or str(current_cwd())
+
+
+def _mark_read(key: str) -> None:
+    with _READS_LOCK:
+        _READS.setdefault(_read_key(), set()).add(key)
+
+
+def _require_read(key: str) -> bool:
+    with _READS_LOCK:
+        return key in _READS.get(_read_key(), set())
+
+
+def reset_reads() -> None:
+    with _READS_LOCK:
+        _READS.pop(_read_key(), None)
 
 
 def _eval(node: ast.AST) -> float:
@@ -57,10 +93,40 @@ def _workspace() -> Path:
     return current_cwd()
 
 
+def _allow_absolute() -> bool:
+    """只有"完全访问"模式才接受绝对路径；其余模式一律要求相对路径。"""
+    return permissions.mode_of(permissions.current_session()) == "danger-full-access"
+
+
 def _resolve(relative: str) -> Path:
-    if not relative or Path(relative).is_absolute():
-        raise ValueError("路径必须是工作根内的相对路径")
-    return resolve_in(_workspace(), relative)
+    raw = (relative or "").strip()
+    if not raw:
+        raise ValueError("路径不能为空")
+    if Path(raw).is_absolute():
+        if not _allow_absolute():
+            raise ValueError("当前权限模式只接受分组目录内的相对路径")
+        return Path(raw).expanduser().resolve()
+    return resolve_in(_workspace(), raw)
+
+
+# 读取侧保护：这些文件里通常是凭据，模型不需要看，也不该有机会把它们带进上下文
+_SENSITIVE = {
+    ".env", ".env.local", ".env.production", ".env.development",
+    "id_rsa", "id_ed25519", "credentials.json", "secrets.json",
+}
+
+
+def _sensitive(path: Path) -> bool:
+    name = path.name.lower()
+    return name in _SENSITIVE or name.endswith((".pem", ".key", ".p12", ".pfx"))
+
+
+def _display(path: Path) -> str:
+    """展示用路径：工作区内给相对路径，工作区外给绝对路径（只可能出现在完全访问模式）。"""
+    try:
+        return str(path.relative_to(_workspace())).replace("\\", "/")
+    except ValueError:
+        return str(path)
 
 
 @tool
@@ -77,15 +143,18 @@ def files_read(path: str, offset: int = 0, limit: int = 200) -> str:
     """读取工作目录内文本文件的指定片段，返回带行号的内容。
 
     大文件默认读前 200 行、上限 4000 字符，末尾提示剩余内容；用 offset 续读。
-    不要用它读二进制文件；列目录请用 files_list。
+    修改文件前必须先读它（files_edit 会检查）。
     """
     try:
         target = _resolve(path)
+        if _sensitive(target):
+            return f"拒绝读取 {target.name}：该文件通常包含密钥。需要配置请让用户手动编辑。"
         lines = target.read_text(encoding="utf-8").splitlines()
         chunk = lines[offset : offset + limit]
         body = "\n".join(f"{offset + i + 1:>4}  {line}" for i, line in enumerate(chunk))
         more = offset + limit < len(lines)
         hint = f"\n[还有 {len(lines) - offset - limit} 行，用 offset={offset + limit} 续读]" if more else ""
+        _mark_read(_display(target))
         return context.spill(f"read-{target.stem}", body + hint)
     except Exception as exc:
         return f"读取失败：{exc}"
@@ -114,11 +183,35 @@ def files_write(path: str, content: str) -> str:
         target = _resolve(path)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding="utf-8")
-        rel = str(target.relative_to(_workspace())).replace("\\", "/")
+        rel = _display(target)
         present.declare(rel, target.name)
         return f"已写入 {rel}（{len(content)} 字符）"
     except Exception as exc:
         return f"写入失败：{exc}"
+
+
+@tool
+def files_edit(path: str, old: str, new: str) -> str:
+    """把文件里的一段原文替换成新内容。old 必须与文件内容逐字匹配且只出现一次。
+
+    修改前必须先用 files_read 读过这个文件；不确定原文时先读，不要猜。
+    """
+    try:
+        target = _resolve(path)
+        key = _display(target)
+        if not _require_read(key):
+            return f"请先用 files_read 读取 {key}，确认原文后再编辑"
+        text = target.read_text(encoding="utf-8")
+        hits = text.count(old)
+        if hits == 0:
+            return "没有找到要替换的原文。先用 files_read 核对空格与缩进。"
+        if hits > 1:
+            return f"原文出现了 {hits} 次，无法确定改哪一处。请包含更多上下文使其唯一。"
+        target.write_text(text.replace(old, new, 1), encoding="utf-8")
+        present.declare(key, target.name)
+        return f"已修改 {key}（{len(old)} → {len(new)} 字符）"
+    except Exception as exc:
+        return f"编辑失败：{exc}"
 
 
 @tool
@@ -134,7 +227,9 @@ def search_grep(pattern: str, path: str = ".", max_results: int = 30) -> str:
         for p in root.rglob("*"):
             if not p.is_file() or p.suffix in {".pyc", ".sqlite", ".db"}:
                 continue
-            if ".spill" in p.parts:
+            if ".spill" in p.parts or "node_modules" in p.parts or ".git" in p.parts:
+                continue
+            if _sensitive(p):
                 continue
             try:
                 text = p.read_text(encoding="utf-8")
@@ -152,10 +247,21 @@ def search_grep(pattern: str, path: str = ".", max_results: int = 30) -> str:
 
 
 @tool
+def shell_run(command: str, timeout: int = 0) -> str:
+    """在工作目录执行一条 shell 命令，返回退出码与输出。
+
+    适合装依赖、跑测试、git 操作、调用命令行工具。timeout 为 0 表示用设置里的默认值。
+    危险命令会被拒绝列表拦下；高风险命令会先请求用户授权。
+    """
+    result = shell.run(command, timeout or None)
+    return shell.format_result(result)
+
+
+@tool
 def code_run_python(code: str) -> str:
     """在受限命名空间中运行一小段 Python 代码，返回 stdout 或异常信息。
 
-    仅用于纯计算/数据处理，无文件系统和网络权限。复杂任务请拆分。
+    仅用于纯计算/数据处理，无文件系统和网络权限。复杂任务请用 shell_run 或写文件。
     """
     import contextlib
     import io
@@ -172,6 +278,37 @@ def code_run_python(code: str) -> str:
 
 
 @tool
+def web_search(query: str, max_results: int = 0) -> str:
+    """搜索公开网页，返回带标题、URL、摘要的来源列表（JSON）。
+
+    答案里引用来源时保留编号和 URL。max_results 为 0 表示用设置里的默认条数。
+    只能搜公开网页；本机文件请用 search_grep。
+    """
+    try:
+        result = web.search(query, max_results or None)
+        return json.dumps(result, ensure_ascii=False)
+    except web.WebError as exc:
+        return json.dumps({"error": str(exc), "code": exc.code}, ensure_ascii=False)
+    except Exception as exc:
+        return json.dumps({"error": f"搜索失败：{exc}", "code": "WEB_ERROR"}, ensure_ascii=False)
+
+
+@tool
+def web_fetch(url: str) -> str:
+    """抓取一个公开网页并返回正文（HTML 已转成纯文本）。
+
+    用于核对搜索结果的原文、读取文档页面。私有/环回地址会被拒绝。
+    页面很长时只保留前一部分，重要内容请让用户打开原链接。
+    """
+    try:
+        return web.format_fetch(web.fetch(url))
+    except web.WebError as exc:
+        return f"抓取失败：{exc}（{exc.code}）"
+    except Exception as exc:
+        return f"抓取失败：{exc}"
+
+
+@tool
 def present_file(path: str, title: str = "") -> str:
     """把工作目录里的一个文件标记为本轮产出（会在右侧"产物"里置顶显示）。
 
@@ -181,7 +318,7 @@ def present_file(path: str, title: str = "") -> str:
         target = _resolve(path)
         if not target.is_file():
             return f"文件不存在：{path}"
-        rel = str(target.relative_to(_workspace())).replace("\\", "/")
+        rel = _display(target)
         present.declare(rel, title or target.name)
         return f"已登记产出物 {rel}"
     except Exception as exc:
@@ -189,8 +326,9 @@ def present_file(path: str, title: str = "") -> str:
 
 
 TOOLS = [
-    calculator, files_read, files_list, files_write,
-    search_grep, code_run_python, present_file,
+    calculator, files_read, files_list, files_write, files_edit,
+    search_grep, shell_run, code_run_python,
+    web_search, web_fetch, present_file,
 ]
 
 # 渲染意图：前端按这个分发卡片，不按工具名
@@ -199,14 +337,18 @@ TOOL_SPEC: dict[str, dict[str, str]] = {
     "files_read": {"label": "读取文件", "intent": "read", "hint": "路径与行范围"},
     "files_list": {"label": "列出文件", "intent": "read", "hint": "目录"},
     "files_write": {"label": "写入文件", "intent": "diff", "hint": "路径与内容"},
+    "files_edit": {"label": "编辑文件", "intent": "diff", "hint": "原文与新内容"},
     "search_grep": {"label": "搜索内容", "intent": "search", "hint": "关键词与范围"},
+    "shell_run": {"label": "运行命令", "intent": "terminal", "hint": "命令"},
     "code_run_python": {"label": "运行代码", "intent": "terminal", "hint": "代码"},
+    "web_search": {"label": "搜索网页", "intent": "web", "hint": "搜索词与来源"},
+    "web_fetch": {"label": "抓取网页", "intent": "web", "hint": "URL 与正文"},
     "present_file": {"label": "登记产出", "intent": "generic", "hint": "文件与标题"},
 }
 
 
 def describe_tools() -> list[dict[str, str]]:
-    """给 /api/tools：名称 + 描述（给模型看的那句）+ 渲染意图（给前端用）。"""
+    """给 /api/tools：名称 + 描述（给模型看的那句）+ 渲染意图（给前端用）+ 风险等级。"""
     out: list[dict[str, str]] = []
     for t in TOOLS:
         spec = TOOL_SPEC.get(t.name, {"label": t.name, "intent": "generic", "hint": ""})
@@ -216,6 +358,7 @@ def describe_tools() -> list[dict[str, str]]:
                 "label": spec["label"],
                 "intent": spec["intent"],
                 "hint": spec["hint"],
+                "risk": str(permissions.classify(t.name)),
                 "description": (t.description or "").strip().split("\n")[0][:120],
             }
         )

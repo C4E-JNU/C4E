@@ -10,9 +10,10 @@
 
 import { useChat } from "@ai-sdk/react";
 import { DefaultChatTransport, type UIMessage } from "ai";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_URL } from "./api";
-import type { ContextInfo, ToolSpec } from "./api";
+import type { Approval, ContextInfo, PermissionPreset, PermissionState, ToolSpec } from "./api";
+import { ApprovalDock, PermissionPicker } from "./Permissions";
 import { MessageText } from "./zcode/MessageText";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "./zcode/ai-elements/reasoning";
 import ToolCard from "./ToolCard";
@@ -173,6 +174,8 @@ function Composer({
   busy,
   model,
   compact,
+  perm,
+  onPerm,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -181,6 +184,8 @@ function Composer({
   busy: boolean;
   model?: string;
   compact?: boolean;
+  perm: PermissionState | null;
+  onPerm: (mode: PermissionPreset["mode"], approval: PermissionPreset["approval"]) => void;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
 
@@ -210,9 +215,7 @@ function Composer({
         />
         <div className="composer-bar">
           <button type="button" className="pill" title="添加上下文">{ICON.plus}</button>
-          <button type="button" className="pill">
-            <span className="rec">●</span> 完全访问 ▾
-          </button>
+          <PermissionPicker value={perm} onChange={onPerm} />
           <span className="spacer" />
           <span className="pill model">{(model || "deepseek-chat").split(":").pop()} ▾</span>
           {busy ? (
@@ -268,8 +271,75 @@ export default function ChatView({
     onFinish: () => onTurnEnd?.(),
   });
   const [input, setInput] = useState("");
+  const [perm, setPerm] = useState<PermissionState | null>(null);
+  const [approvals, setApprovals] = useState<Approval[]>([]);
 
   const busy = status === "streaming" || status === "submitted";
+
+  const loadPerm = useCallback(async () => {
+    try {
+      const d: PermissionState = await fetch(API_URL.permissions(id), { cache: "no-store" }).then((r) => r.json());
+      setPerm(d);
+    } catch {
+      setPerm(null);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    void loadPerm();
+  }, [loadPerm]);
+
+  // 审批队列：生成中 1.2s 轮询一次；空闲时放慢。刷新页面后也能看到还没处理的请求。
+  useEffect(() => {
+    let alive = true;
+    const tick = async () => {
+      try {
+        const d = await fetch(API_URL.approvals(id), { cache: "no-store" }).then((r) => r.json());
+        if (alive) setApprovals((d.pending as Approval[]) || []);
+      } catch {
+        /* 后端重启期间保持现状，下一轮再试 */
+      }
+    };
+    void tick();
+    const timer = window.setInterval(tick, busy ? 1200 : 4000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [id, busy]);
+
+  async function changePermission(
+    mode: PermissionPreset["mode"],
+    approval: PermissionPreset["approval"],
+  ) {
+    try {
+      const d: PermissionState = await fetch(API_URL.permissionsSave, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: id, mode, approval }),
+      }).then((r) => r.json());
+      setPerm((prev) => ({ ...(prev as PermissionState), ...d }));
+    } catch {
+      void loadPerm();
+    }
+  }
+
+  async function decideApproval(
+    approvalId: string,
+    decision: "allow-once" | "allow-session" | "deny",
+  ) {
+    setApprovals((list) => list.filter((a) => a.id !== approvalId));
+    try {
+      await fetch(API_URL.approval(approvalId), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ decision }),
+      });
+      if (decision === "allow-session") void loadPerm();
+    } catch {
+      /* 超时/已被处理：下一次轮询会同步真实状态 */
+    }
+  }
   const empty = messages.length === 0;
 
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -302,6 +372,8 @@ export default function ChatView({
             onStop={stop}
             busy={busy}
             model={model}
+            perm={perm}
+            onPerm={changePermission}
           />
           <div className="chips">
             {CHIPS.map((c) => (
@@ -340,6 +412,9 @@ export default function ChatView({
           )}
         </div>
       </div>
+      {approvals.slice(0, 1).map((a) => (
+        <ApprovalDock key={a.id} item={a} onDecide={decideApproval} busy={busy} />
+      ))}
       <ContextBar info={context} busy={busy} onOpen={onOpenContext} />
       <Composer
         value={input}
@@ -349,6 +424,8 @@ export default function ChatView({
         busy={busy}
         model={model}
         compact
+        perm={perm}
+        onPerm={changePermission}
       />
     </>
   );

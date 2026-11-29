@@ -1,18 +1,21 @@
+# 单服务：UI 与 API 同一个进程、同一个端口。
+# 打开 http://localhost:8000 就是完整应用，不再需要 3000 + 8000 两个地址。
 services:
-  api:
+  app:
     build:
       context: .
       dockerfile: Dockerfile
-    env_file: .env
+    # 有 .env 就注入 DEEPSEEK_API_KEY 等；没有也不会启动失败
+    env_file:
+      - path: .env
+        required: false
     environment:
       FW2_HOST: 0.0.0.0
       FW2_PORT: 8000
-      FW2_SQLITE_PATH: /data/checkpoints.sqlite
-      FW2_WORKSPACE: /workspace
-      FW2_CORS_ORIGINS: http://localhost:3000,http://127.0.0.1:3000
     volumes:
-      # .db / .db-wal / .db-shm 必须在同一个卷，且不能放容器可写层
+      # SQLite 的 .db / -wal / -shm 必须在同一个卷，且不能在容器可写层
       - agent_data:/data
+      # 分组文件夹落在宿主机，容器重建不丢用户的文件
       - ./workspace:/workspace
     ports:
       - "8000:8000"
@@ -21,19 +24,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 10s
-    restart: unless-stopped
-
-  web:
-    build:
-      context: ./web
-      args:
-        NEXT_PUBLIC_API_URL: http://localhost:8000/api/chat
-    ports:
-      - "3000:3000"
-    depends_on:
-      api:
-        condition: service_healthy
+      start_period: 15s
     restart: unless-stopped
 
 volumes:

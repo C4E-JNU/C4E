@@ -29,24 +29,46 @@ start.bat        :: Windows
 bash start.sh    :: macOS / Linux
 ```
 
-首次启动自动装依赖。后端 `http://localhost:8000`，前端 `http://localhost:3000`。
+首次启动自动装依赖并构建前端静态产物，然后打开 `http://localhost:8000`。
+界面与 API 由同一个 FastAPI 进程托管（`web/out` 挂到 `/`），没有 3000/8000 两个地址，
+也就没有跨域与"前端连错端口"这一类问题。
+
+开发模式（热更新）仍然是两个进程：
+
+```bash
+uv run uvicorn api.main:app --port 8000 --reload
+cd web && npm run dev        # http://localhost:3000
+```
 
 需要有效的 `DEEPSEEK_API_KEY`（写进 `.env`）。本项目只走真实模型，不提供离线 Mock 降级。
 
 ## 容器化启动（主流部署方式）
 
-生产部署用 Docker，前后端各一个镜像，不引入 Postgres / Redis 等额外服务：
+生产部署用 Docker，**一个镜像一个端口**（Node 只用于构建阶段），不引入 Postgres / Redis：
 
 ```bash
 cp .env.example .env      # 填入真实的 DEEPSEEK_API_KEY
 docker compose up --build -d
 ```
 
-- 后端 `http://localhost:8000`，前端 `http://localhost:3000`，健康检查 `/api/health`
+- 打开 `http://localhost:8000` 就是完整应用，健康检查 `/api/health`
+- 容器以非 root（uid 10001）运行，只有 `/data` 与 `/workspace` 可写
 - SQLite 的 `.db` / `.db-wal` / `.db-shm` 全部落在命名卷 `agent_data`，重建容器不丢会话
 - `./workspace` 挂载到容器 `/workspace`，是工具读写的工作根；源码目录不被工具污染
-- 前端浏览器直连后端 8000（CORS 白名单）；`NEXT_PUBLIC_API_URL` 是 `NEXT_PUBLIC_*` 变量，在构建时内联，换部署域名要改 `docker-compose.yml` 里 `web.build.args` 后重新 build
-- 本地一键启动与容器化共用同一套代码和配置，仅运行方式不同
+- 本地一键启动、桌面端与容器共用同一份静态产物，只有"谁托管"不同
+
+## 桌面端
+
+`desktop/` 是 Electron 壳：挑一个空闲端口、拉起本地内核、打开同一个界面。
+数据写到系统用户目录（`%APPDATA%/c4e-agent-desktop`），升级/重装不碰用户文件。
+
+```bash
+cd web && npm run build:static && cd ../desktop
+npm install && npm start        # 开发
+npm run dist:win                # 打包安装程序
+```
+
+详见 `desktop/README.md`（含用 PyInstaller 打包无 Python 环境版本的脚本）。
 
 ## 环境变量
 
@@ -74,8 +96,12 @@ app/
   context.py       token 估算、大结果落盘（.spill）、预算
   snapshot.py      轮次前后目录指纹，算"这一轮改了什么"
   present.py       工具声明产出物（ContextVar，不污染上下文）
-  tools.py         7 个 @tool + 渲染意图声明（TOOL_SPEC）
-  agent.py         create_agent 工厂 + SQLite checkpointer + 摘要压缩中间件
+  permissions.py   权限引擎：沙箱模式 / 审批策略 / 一次性授权 / 审计 / 工具守卫
+  shell.py         受约束的命令执行：拒绝列表、超时杀进程树、输出上限、密钥过滤
+  web.py           联网：搜索（Bing RSS / SearXNG / Tavily / Exa）+ 抓取（SSRF 防护）
+  search.py        全局搜索：任务 / 消息 / 文件 / 分组，来源一并返回
+  tools.py         11 个 @tool + 渲染意图声明（TOOL_SPEC）
+  agent.py         create_agent 工厂 + checkpointer + 压缩中间件 + 权限守卫
   scheduler.py     定时任务（落库的 next_run，触发即建任务）
 api/
   main.py          FastAPI 端点 + SSE 流式响应 + 事件落库
@@ -93,15 +119,17 @@ web/
     NewTaskDialog.tsx  新建任务：分组必填 + 目录选择
     TracePanel.tsx     产物（present + 轮次 diff）/ 文件树
     FileModal.tsx      文件悬浮窗（行号 gutter、分段读取）
-    SearchPalette.tsx  任务搜索
+    Permissions.tsx    权限选择器 + 审批卡（允许一次 / 本会话总是允许 / 拒绝）
+    SearchPalette.tsx  全局搜索：任务/消息/文件/网页，带来源
     AutomationPage.tsx 定时任务管理
-    SettingsPage.tsx   全屏设置：18 分区 + schema 驱动的参数控件 + 三层记忆编辑器
+    SettingsPage.tsx   全屏设置：20 分区 + schema 驱动参数 + 三层记忆 + 权限预设
     zcode/             从 ZCode 逐字复制的 ai-elements 与 ui 原语 + shims
     affectui/          ToolCallCard 等（MIT；当前对话已改用 ToolCard，保留作审批面板备用）
   THIRD_PARTY_NOTICES.md  开源组件版权声明
+desktop/           Electron 壳：拉起本地内核 + 打包配置 + PyInstaller 脚本
 tests/
-  test_api.py      25 项：端点、事件派生、续传、产物双源、归档保护、双校验、置顶序、落盘、参数与记忆
-Dockerfile / docker-compose.yml / web/Dockerfile
+  test_api.py      33 项：端点、事件、续传、产物、分组、参数与记忆、权限与审批、搜索、SSRF
+Dockerfile / docker-compose.yml
 workspace/          默认工作区（分组目录建在它下面）
 ```
 
@@ -116,19 +144,42 @@ workspace/          默认工作区（分组目录建在它下面）
 7. **分组 = 项目文件夹，且有三条硬语义**：`group_id` 必须存在且会话 `workspace` 必须等于分组目录（启动时自愈，`/api/status` 的 `integrity` 恒为空）；置顶是全局有序集 `pin_order` 而非布尔；归档前查 `running_turns`，正在生成的任务返回 409，必须显式 `force` 才能归档。
 8. **多轮靠 checkpointer**：只传本轮新消息，`thread_id = session_id` 自动恢复历史——全量重传会导致消息重复。
 9. **数据层单一 SQLite**：WAL 模式，零外部服务、重启不丢会话。50 人规模单库够用，不做多后端切换——多后端是框架能力，不是产品功能。
-10. **容器化是主流基线**：Dockerfile + compose 编排前后端；SQLite 的 `.db/-wal/-shm` 同一个命名卷，工作区单独 bind mount，不引入额外服务。
+10. **权限是执行前的统一判定，不是每个工具里的 if**：`permissions.py` 用 DSH 的三档
+    `read-only / workspace-write / danger-full-access` 与 `ask / never` 两种审批策略，
+    通过 LangGraph 的 `wrap_tool_call` 中间件拦在工具执行前。拒绝时返回 `ToolMessage`
+    而不是抛异常——模型需要知道"为什么没跑成"才能换方案。授权只放行一次
+    （`allowed-once`），超时/无人回答一律拒绝（fail-closed），每次询问与决定进事件日志。
+11. **命令执行必须是最危险的工具**：`shell_run` 风险等级 2，只读模式直接拒绝；命令先过
+    拒绝列表，超时杀进程树，输出截断，环境变量过滤掉含 KEY/TOKEN/SECRET 的项——
+    `env` 不该把凭据打给模型。
+12. **搜索是"来源"而不是"一段摘要"**：`web_search` 返回 `{title,url,snippet,publishedAt}`，
+    UI 和工具卡渲染同一份来源；`web_fetch` 在解析域名后拒绝私有/环回地址，重定向逐跳复检，
+    限制响应体大小。本地搜索覆盖任务标题、消息正文、分组文件内容——前端过滤只能搜标题，
+    那是最没用的搜索。
+13. **容器化是主流基线**：多阶段构建，Node 只在构建阶段出现；运行时非 root，SQLite 的
+    `.db/-wal/-shm` 同一个命名卷，工作区单独 bind mount，不引入额外服务。
 
 ## 当前能力边界
 
-已落地：7 个工具 + 意图化工具卡、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、产物双源、三层记忆与全参数上下文配置、定时任务、全屏设置与服务端持久化、文件悬浮窗、容器化部署。
+已落地：11 个工具 + 意图化工具卡、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
+产物双源、三层记忆与全参数上下文配置、权限三档 + 审批 + 审计、命令执行与拒绝列表、
+联网搜索（带来源）与安全抓取、全局搜索、定时任务、全屏设置、桌面端、单镜像部署。
 
-尚未落地（均为主流 Agent 标配，按优先级）：MCP 客户端与插件市场（需把 `tools/list` 并进 LangGraph 工具集）、审批与沙箱（DSH 的 `allowed-once` 语义）、子智能体面板、终端 PTY、消息级操作（重试/编辑/队列）。
+尚未落地（按优先级）：MCP 客户端与插件市场、子智能体面板、终端 PTY（WebSocket）、
+消息级操作（重试/编辑/队列）、向量索引（当前文件搜索是实时扫描，工作区很大时需要索引）。
 
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 25 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 33 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 
-覆盖：健康/状态/CORS、会话 CRUD、分组生命周期、事件派生顺序、按 seq 增量续传、产物双源合并、运行中归档 409、分组-目录双校验自愈、全局置顶序、大结果落盘与快照隔离、参数 schema 与越界钳制、三层记忆注入与开关、记忆截断、组内进度自动记录、预算/触发点/落盘参数生效。真实模型链路用 `POST /api/chat` 手动端到端验证（本轮验证：全局记忆写「名字是 M1N1」→ 模型自称 M1N1，证明注入生效；组内记忆在轮次结束后自动追加一行）。
+覆盖：健康/状态/CORS、会话 CRUD、分组生命周期、事件派生与续传、产物双源、归档 409、
+双校验自愈、置顶序、落盘隔离、参数钳制、三层记忆、权限三档边界、白名单不越权、
+审批往返与审计、全局搜索（消息 + 文件）、搜索来源截断、SSRF 拒绝、命令拒绝列表与
+read-before-edit。
+
+真实模型端到端（本轮）：只读模式下模型调用 `files_write` 被拒（`权限受限：当前是只读模式`，
+文件确实没生成）→ 切到工作区写入后同一请求成功 → 完全访问 + 逐次询问下 `shell_run`
+弹出授权，允许一次后命令执行、`approval/asked` / `approval/decided` 进事件日志。

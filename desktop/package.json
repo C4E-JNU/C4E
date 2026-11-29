@@ -1,0 +1,43 @@
+{
+  "name": "c4e-agent-desktop",
+  "version": "0.2.0",
+  "private": true,
+  "description": "C4E Agent 桌面端（Electron 壳 + 本地 LangGraph 内核）",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev",
+    "dist": "electron-builder",
+    "dist:win": "electron-builder --win nsis",
+    "dist:mac": "electron-builder --mac dmg"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.c4e.fastwork",
+    "productName": "C4E Agent",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json"
+    ],
+    "extraResources": [
+      { "from": "../app", "to": "backend/app" },
+      { "from": "../api", "to": "backend/api" },
+      { "from": "../pyproject.toml", "to": "backend/pyproject.toml" },
+      { "from": "../web/out", "to": "backend/web/out" }
+    ],
+    "win": { "target": ["nsis"] },
+    "mac": { "target": ["dmg"], "category": "public.app-category.developer-tools" },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  }
+}

@@ -46,13 +46,15 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 from app import context as ctx_util
-from app import db, events, memory, paths, present, snapshot
+from app import db, events, memory, paths, present, permissions, search, snapshot, web
 from app import settings_store
 from app.agent import get_agent, stream_events
 from app.config import settings
 from app.scheduler import execute as run_automation, next_run_ts, scheduler_loop
+from app import tools as tools_module
 from app.tools import TOOLS, describe_tools
 from .recorder import TurnRecorder
 from .stream_protocol import translate
@@ -107,6 +109,15 @@ def status():
         "running": len(db.running_sessions()),
         # 数据自洽：分组存在但 workspace 对不上的会话必须是 0 条
         "integrity": db.audit_membership(),
+        "permissions": {
+            "mode": values["perm.mode"],
+            "approval": values["perm.approval"],
+            "presets": permissions.PRESETS,
+            "pending": len(permissions.pending()),
+        },
+        "web": web.describe(),
+        # 前端是否由本进程托管：桌面端与单容器靠它为 true
+        "ui": _static_ready(),
     }
 
 
@@ -377,6 +388,99 @@ def session_context(session_id: str):
     }
 
 
+# ---------------- 权限与审批 ----------------
+
+def _require_session(session_id: str) -> dict[str, Any]:
+    row = db.get_session(session_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="session not found")
+    return row
+
+
+@app.get("/api/permissions")
+def get_permissions(sessionId: str):
+    """当前会话的权限状态：给输入框下方的选择器用。"""
+    _require_session(sessionId)
+    policy = permissions.policy_of(sessionId)
+    return {
+        "sessionId": sessionId,
+        **policy,
+        "preset": permissions.preset_name(sessionId),
+        "presets": permissions.PRESETS,
+        "pending": permissions.pending(sessionId),
+    }
+
+
+@app.put("/api/permissions")
+async def put_permissions(request: Request):
+    body = await request.json()
+    session_id = (body.get("sessionId") or "").strip()
+    _require_session(session_id)
+    try:
+        permissions.set_policy(
+            session_id,
+            mode=body.get("mode"),
+            approval=body.get("approval"),
+            allow_tools=body.get("allowTools"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    policy = permissions.policy_of(session_id)
+    # 审计：权限变更进事件日志，事后能回答"这轮为什么能写盘"
+    events.append(session_id, "control", "permission/mode", {
+        "mode": policy["mode"], "approval": policy["approval"], "at": int(time.time() * 1000),
+    })
+    return {"sessionId": session_id, **policy, "preset": permissions.preset_name(session_id)}
+
+
+@app.get("/api/approvals")
+def list_approvals(sessionId: str | None = None):
+    """待授权队列。前端轮询它，断线重连后也能看到还没处理的请求。"""
+    return {"pending": permissions.pending(sessionId), "audit": permissions.audit(sessionId) if sessionId else []}
+
+
+@app.post("/api/approvals/{approval_id}")
+async def decide_approval(approval_id: str, request: Request):
+    body: dict[str, Any] = {}
+    try:
+        body = await request.json()
+    except Exception:
+        pass
+    decision = body.get("decision") or "deny"
+    try:
+        return permissions.resolve(approval_id, decision, via=body.get("via") or "user")
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ---------------- 搜索 ----------------
+
+@app.get("/api/search")
+def search_all(
+    q: str,
+    scopes: str = "sessions,messages,files,groups",
+    groupId: str | None = None,
+    limit: int = 12,
+):
+    """全局搜索：任务 / 消息 / 文件 / 分组，来源一并返回。
+
+    没有前端过滤可用：消息正文在事件日志里、文件在磁盘上。
+    """
+    wanted = [s.strip() for s in scopes.split(",") if s.strip()]
+    return search.search(q, scopes=wanted, group_id=groupId, limit=max(1, min(limit, 50)))
+
+
+@app.get("/api/web/search")
+def web_search_api(q: str, maxResults: int = 0):
+    """网页搜索：给搜索面板的「网页」页用，返回带来源的结果。"""
+    try:
+        return web.search(q, maxResults or None)
+    except web.WebError as exc:
+        raise HTTPException(status_code=502, detail={"code": exc.code, "message": str(exc)}) from exc
+
+
 # ---------------- 设置与参数 ----------------
 
 @app.get("/api/settings")
@@ -576,6 +680,8 @@ async def chat(request: Request):
                 presented=box["presented"],
                 changed=box["changed"],
             )
+            # 这一轮结束了：撤掉还没人回答的授权请求，别让工具线程挂到超时
+            permissions.cancel_session(session_id, reason="cancelled")
             # 组内记忆的自动进度：在提交之后写，失败的轮次也要留痕
             try:
                 memory.digest_turn(
@@ -616,6 +722,8 @@ async def _async_frames(
         # cwd 与记忆块都必须在这条线程里设置：模型与工具都在本线程内被调用，
         # ContextVar 才会生效；在主线程 set 对线程池无效。
         token = paths.set_cwd(workspace)
+        stoken = permissions.set_session(session_id)
+        tools_module.reset_reads()
         ptoken = present.begin()
         # 记忆一轮只拼一次：中间多步工具调用看到的是同一份背景
         block = memory.compose(session_id, group["id"])["text"]
@@ -638,6 +746,7 @@ async def _async_frames(
             ]
             present.reset(ptoken)
             paths.reset_cwd(token)
+            permissions.reset_session(stoken)
             memory.reset_block(mtoken)
             loop.call_soon_threadsafe(q.put_nowait, None)
 
@@ -657,6 +766,19 @@ def _first_text(messages: list[dict]) -> str:
             if isinstance(p, dict) and p.get("type") == "text":
                 return p.get("text", "")
     return ""
+
+
+# ---------------- 静态前端（可选） ----------------
+# 存在 web/out 就由后端托管：单端口、无 CORS、桌面端与容器同构。
+# 挂载必须在**所有** API 路由注册之后：Starlette 按注册顺序匹配，
+# 先挂 "/" 会把 /api/* 全部吞掉（表现为 POST /api/chat 405）。
+
+def _static_ready() -> bool:
+    return Path(settings.static_dir).is_dir()
+
+
+if _static_ready():
+    app.mount("/", StaticFiles(directory=settings.static_dir, html=True), name="ui")
 
 
 @app.exception_handler(Exception)
