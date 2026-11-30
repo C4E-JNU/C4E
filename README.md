@@ -133,6 +133,7 @@ tests/
   test_history.py    编辑/重新生成：锚点定位、日志截断、内核投影重建、连续操作
   test_p0.py         P0 批次：todo 校验、glob、后台任务生命周期、上传与重名去重
   test_p1.py         P1 批次：技能发现/加载、计划模式拦截与往返、检查点还原/裁剪、回滚端点
+  test_hooks.py      Hooks：两层配置、matcher 三态、输出协议、信任门禁、审计
   fixtures/          mcp_demo_server.py：MCP 端到端与演示用的示例服务器
 Dockerfile / docker-compose.yml
 workspace/          默认工作区（分组目录建在它下面）
@@ -194,6 +195,15 @@ workspace/          默认工作区（分组目录建在它下面）
 19. **Plan 模式是权限层的硬边界**（`app/plan.py`）：对照 dsh plan-mode 与 ZCode EnterPlanMode/
     ExitPlanMode。进入后 risk ≥ 1 的工具一律拒绝（白名单也拦，只读调研不受限），`exit_plan_mode`
     走审批流：用户批准才退出并恢复全部工具，超时/拒绝仍是只读（fail-closed）。
+20. **Hooks = 生命周期钩子**（`app/hooks.py`）：对照 dsh hook-protocol 与 ZCode hooksService 的
+    共性语义——五个事件（SessionStart/UserPromptSubmit/PreToolUse/PostToolUse/Stop），JSON 配置
+    两层（全局 `data/hooks.json` + 工作区 `.c4e/hooks.json`，事件追加、根开关 OR），matcher 三态
+    （空/`*` 全匹配、纯 `[A-Za-z0-9_|]` 精确或管道、其余正则），输出协议只认 exit 2 阻塞与
+    exit 0 的 stdout JSON（permissionDecision allow/deny/ask），失败默认放行（onError=deny
+    仅 PreToolUse 收紧）。项目级 hook 按 ZCode 的 trust 语义：digest 审阅批准后才执行，
+    声明一变就失效。PreToolUse 在权限守卫里合并（只收紧不放宽，`updatedInput` 只接受原键
+    子集），SessionStart/UserPromptSubmit 的 additionalContext 注入本轮系统提示，审计事件
+    `hook/invoked`/`hook/result` log-only 不进 UI。设置页「Hooks 钩子」逐条审阅信任。
 
 ## 当前能力边界
 
@@ -202,16 +212,16 @@ workspace/          默认工作区（分组目录建在它下面）
 联网搜索（带来源）与安全抓取、全局搜索、定时任务、MCP 客户端（stdio/HTTP + 审批）、
 子智能体（task 工具 + 实时面板）、富文本渲染与文件预览、消息复制/编辑/重新生成、消息排队（busy 时提交自动补发）、文件上传（composer 回形针 → @路径引用）、
 检查点/回滚（每轮前 zip 快照 + 消息与文件同刀还原）、Skills（工作区+全局两作用域，metadata 进 prompt + load_skill 按需加载）、
-Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测提示、
+Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测提示、Hooks（五事件 + 两层配置 + 项目 hook 信任审批）、
 全屏设置、桌面端、单镜像部署。
 
-尚未落地（按优先级，均有 dsh/ZCode 源码级参照）：Hooks（SessionStart/PreToolUse/PostToolUse/Stop + 信任审批）、
-多模态图片输入（依赖视觉模型）、终端 PTY（WebSocket）、向量索引（当前文件搜索是实时扫描，工作区很大时需要索引）。
+尚未落地（按优先级，均有 dsh/ZCode 源码级参照）：多模态图片输入（依赖视觉模型）、
+终端 PTY（WebSocket）、向量索引（当前文件搜索是实时扫描，工作区很大时需要索引）。
 
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 58 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 68 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 

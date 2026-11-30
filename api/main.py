@@ -49,7 +49,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import checkpoints, context as ctx_util
+from app import checkpoints, context as ctx_util, hooks
 from app import db, events, memory, paths, present, permissions, search, snapshot, web
 from app import mcp, settings_store, subagent
 from app.agent import get_agent, rebuild_thread_from_events, stream_events
@@ -564,6 +564,39 @@ async def put_settings(request: Request):
     return {"settings": db.load_settings(), "values": out}
 
 
+# ---------------- Hooks（生命周期钩子） ----------------
+
+@app.get("/api/hooks")
+def hooks_status():
+    """两层配置的发现结果、项目 hook 信任状态。"""
+    return hooks.overview()
+
+
+@app.post("/api/hooks/trust")
+async def hooks_trust(request: Request):
+    """审阅后用 digest 批准某个项目 hook；声明一变 digest 就变，需要重新批准。"""
+    body = await request.json()
+    digest = str(body.get("digest") or "")
+    result = hooks.grant(digest)
+    if not result:
+        raise HTTPException(status_code=404, detail="没有找到这个待信任的 hook 声明")
+    return result
+
+
+@app.post("/api/hooks/revoke")
+async def hooks_revoke(request: Request):
+    body = await request.json()
+    if not hooks.revoke(str(body.get("digest") or "")):
+        raise HTTPException(status_code=404, detail="这条授权不存在")
+    return {"ok": True}
+
+
+@app.get("/api/hooks/audit")
+def hooks_audit(sessionId: str | None = None, limit: int = 100):
+    """hook 执行审计（log-only 事件；不进消息派生）。"""
+    return {"items": hooks.audit(sessionId or "", limit)}
+
+
 # ---------------- MCP ----------------
 
 @app.get("/api/mcp")
@@ -767,11 +800,36 @@ async def chat(request: Request):
         # 写 TURN_START——否则重建投影会把本轮用户消息算进去，流式阶段再加一次
         # 就是重复消息。
         rebuild_thread_from_events(session_id)
+    # 生命周期 hook（主流 dsh/ZCode 同款五事件）：SessionStart 只在会话首轮，
+    # UserPromptSubmit 每轮提交前。二者的 additionalContext 合成一条，塞进本轮
+    # 系统提示；UserPromptSubmit 可以 block 这一轮（阻止提交）。
+    is_first_turn = not events.has_events(session_id)
+    hook_text = ""
+    if is_first_turn:
+        start = hooks.run("SessionStart", session_id, {"source": "startup"},
+                          workspace=group["path"], audited=False)
+        hook_text = start.additional_context
+    submitted = hooks.run("UserPromptSubmit", session_id, {"prompt": user_text},
+                          workspace=group["path"], audited=False)
+    if submitted.additional_context:
+        hook_text = (hook_text + "\n" + submitted.additional_context).strip()
+    if submitted.decision == "deny":
+        # 主流：UserPromptSubmit 阻断后模型不启动，消息也不写日志（等于没发出来）
+        err = json.dumps({
+            "type": "error",
+            "errorText": f"输入被 hook 拒绝：{submitted.reason or 'UserPromptSubmit hook blocked'}",
+        }, ensure_ascii=False)
+        return StreamingResponse(
+            iter([f"data: {err}\n\n"]),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "x-vercel-ai-ui-message-stream": "v1"},
+        )
+
     # 先落 turn/start：浏览器中途关掉，用户消息也不会丢。
     # 沿用客户端的消息 id（主流设计：id 由客户端生成、服务端持久化），
     # 编辑/重新生成的锚点才找得到；客户端没带 id（桌面旧端）就服务端自发生成。
     # 是否编辑了第一问：必须在 begin_turn 之前判定（新轮一写入 has_events 就为真）
-    first_turn_edited = truncated and not events.has_events(session_id)
+    first_turn_edited = truncated and is_first_turn
     turn = events.begin_turn(
         session_id,
         user_text,
@@ -790,7 +848,7 @@ async def chat(request: Request):
         # 用户看到的是"没反应"。有实质内容（文本增量/工具调用/子代理帧）才算数。
         saw_content = False
         try:
-            async for sse_frame in _async_frames(agent, messages, session_id, group, box):
+            async for sse_frame in _async_frames(agent, messages, session_id, group, box, hook_text):
                 if '"tool-input-available"' in sse_frame:
                     USAGE["tool_calls"] += 1
                 if any(
@@ -822,6 +880,20 @@ async def chat(request: Request):
             )
             # 这一轮结束了：撤掉还没人回答的授权请求，别让工具线程挂到超时
             permissions.cancel_session(session_id, reason="cancelled")
+            # Stop hook：一轮结束。主流里 block 表示"不要结束、带反馈再来一轮"，
+            # 我们只记审计 + NOTICE，不自动续轮（避免 SSE 内嵌套再跑模型）。
+            try:
+                stopped = hooks.run(
+                    "Stop", session_id,
+                    {"last_assistant_message": "", "stop_hook_active": False},
+                    workspace=group["path"], turn_id=turn["turnId"],
+                )
+                if stopped.decision == "deny" and stopped.reason:
+                    events.append(session_id, turn["turnId"], events.NOTICE, {
+                        "kind": "hook-stop-feedback", "text": stopped.reason[:2000],
+                    })
+            except Exception:
+                pass
             # 组内记忆的自动进度：在提交之后写，失败的轮次也要留痕
             try:
                 memory.digest_turn(
@@ -843,7 +915,8 @@ async def chat(request: Request):
 
 
 async def _async_frames(
-    agent, messages: list[dict], session_id: str, group: dict[str, Any], box: dict[str, Any]
+    agent, messages: list[dict], session_id: str, group: dict[str, Any], box: dict[str, Any],
+    hook_text: str = "",
 ):
     """把同步的 LangGraph 流包成异步生成器，避免在事件循环里阻塞。
 
@@ -863,6 +936,7 @@ async def _async_frames(
         # ContextVar 才会生效；在主线程 set 对线程池无效。
         token = paths.set_cwd(workspace)
         stoken = permissions.set_session(session_id)
+        htoken = hooks.set_turn_context(hook_text)
         tools_module.reset_reads()
         ptoken = present.begin()
         # 记忆一轮只拼一次：中间多步工具调用看到的是同一份背景
@@ -898,6 +972,7 @@ async def _async_frames(
             present.reset(ptoken)
             paths.reset_cwd(token)
             permissions.reset_session(stoken)
+            hooks.reset_turn_context(htoken)
             memory.reset_block(mtoken)
             loop.call_soon_threadsafe(q.put_nowait, None)
 

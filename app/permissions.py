@@ -37,7 +37,7 @@ from typing import Any, Literal
 
 from langchain_core.messages import ToolMessage
 
-from . import db, events, paths, plan, settings_store
+from . import db, events, hooks, paths, plan, settings_store
 
 Mode = Literal["read-only", "workspace-write", "danger-full-access"]
 Policy = Literal["ask", "never"]
@@ -430,6 +430,29 @@ def build_guard():
         # 没有会话上下文（子智能体/测试）：按全局默认策略判，不静默放行
         verdict, reason = evaluate(sid, name, args)
 
+        # PreToolUse hook（主流：dsh tools/pre-execute / ZCode hook-flow）：
+        # hook 的 deny > ask > allow 与权限判定合并——只收紧不放宽（hook 的
+        # "allow" 不等于预授权，权限策略照常执行）。updatedInput 只接受原键的
+        # 子集，防止 hook 往工具参数里塞模型没同意的新字段。
+        extra = ""
+        if sid:
+            pre = hooks.run(
+                "PreToolUse", sid,
+                {"tool_name": name, "tool_input": args, "tool_use_id": call_id},
+                match_value=name,
+            )
+            if pre.decision == "deny":
+                return _denied(call_id, name, pre.reason or "PreToolUse hook 已阻断", "hook-denied")
+            if pre.decision == "ask":
+                verdict, reason = "ask", f"{reason}；PreToolUse hook 要求审批：{pre.reason}"
+            if pre.updated_input:
+                safe = {k: v for k, v in pre.updated_input.items() if k in args}
+                if safe:
+                    args = {**args, **safe}
+                    request.tool_call["args"] = args
+                    verdict, reason = evaluate(sid, name, args)
+            extra = pre.additional_context
+
         if verdict == "deny":
             return _denied(call_id, name, reason, "denied")
         if verdict == "ask":
@@ -437,7 +460,21 @@ def build_guard():
             if outcome != "allowed-once":
                 label = {"timeout": "等待授权超时", "cancelled": "授权请求已撤销"}.get(outcome, "你拒绝了这次操作")
                 return _denied(call_id, name, f"{label}（{reason}）", outcome)
-        return handler(request)
+        msg = handler(request)
+        if sid:
+            # PostToolUse：不替换工具输出，只把 additionalContext 附在结果后面
+            # （ZCode hooks-runtime-contract.md:211-215 的明确语义）
+            output = getattr(msg, "content", "")
+            post = hooks.run(
+                "PostToolUse", sid,
+                {"tool_name": name, "tool_input": args, "tool_use_id": call_id,
+                 "tool_response": str(output)[:4000]},
+                match_value=name,
+            )
+            contexts = [x for x in (extra, post.additional_context) if x]
+            if contexts:
+                msg.content = f"{output}\n\n[hook 附加上下文] " + "\n".join(x[:4000] for x in contexts)
+        return msg
 
     return _guard
 

@@ -34,7 +34,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_deepseek import ChatDeepSeek
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from . import checkpoints, events, mcp, memory, permissions, plan, settings_store, skills
+from . import checkpoints, events, hooks, mcp, memory, permissions, plan, settings_store, skills
 from .config import settings
 from .mcp_tools import build_mcp_tools
 from .tools import TOOLS
@@ -123,6 +123,11 @@ def _build_middleware(cfg: dict):
             )
         if block:
             parts.append(block)
+        # SessionStart / UserPromptSubmit hook 的 additionalContext（本轮有效，
+        # 主流是注入到下一轮模型请求，而不是塞进工具结果）
+        hook_ctx = hooks.turn_context().strip()
+        if hook_ctx:
+            parts.append("## Hook 注入的上下文\n" + hook_ctx)
         return "\n\n".join(parts)
 
     # 权限守卫：工具执行前统一判定（拒绝时用 ToolMessage 回给模型）。

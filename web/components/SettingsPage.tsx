@@ -3,14 +3,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_SETTINGS, loadSettings, type Settings } from "./SettingsModal";
 import { API_URL } from "./api";
-import type { ContextInfo, McpState, MemoryData, MemoryLayer, ParamSpec } from "./api";
+import type { ContextInfo, HooksState, McpState, MemoryData, MemoryLayer, ParamSpec } from "./api";
 import type { GroupMeta, SessionMeta } from "./useSessions";
 import { Icon, type IconName } from "./icons";
 
 export type SettingsSection =
   | "general" | "appearance" | "models" | "shortcuts"
   | "personalization" | "behavior" | "memory" | "context" | "permissions" | "web"
-  | "mcp" | "usage";
+  | "mcp" | "hooks" | "usage";
 
 type Item = {
   id: SettingsSection;
@@ -33,6 +33,7 @@ export const SETTINGS_ITEMS: Item[] = [
   { id: "permissions", label: "权限与沙箱", icon: "shield", desc: "只读 / 工作区写入 / 完全访问，审批与命令拒绝列表", group: "Agent 能力" },
   { id: "web", label: "搜索与网页", icon: "globe", desc: "搜索提供方、来源数量、抓取边界", group: "Agent 能力" },
   { id: "mcp", label: "插件与 MCP", icon: "link", desc: "接入外部 MCP 服务器，工具自动出现在对话里", group: "Agent 能力" },
+  { id: "hooks", label: "Hooks 钩子", icon: "wrench", desc: "会话与工具事件上挂自定义命令，项目级需审阅信任", group: "Agent 能力" },
 
   { id: "usage", label: "使用统计", icon: "chart", desc: "请求、工具调用与额度", group: "数据与统计" },
 ];
@@ -120,6 +121,33 @@ export default function SettingsPage({
   // MCP 服务器状态：连上几个、发现多少工具、为什么起不来
   const [mcpState, setMcpState] = useState<McpState | null>(null);
   const [mcpBusy, setMcpBusy] = useState(false);
+
+  // Hooks：两层配置 + 项目 hook 的信任审批
+  const [hookState, setHookState] = useState<HooksState | null>(null);
+  const [hookBusy, setHookBusy] = useState("");
+  const loadHooks = useCallback(async () => {
+    try {
+      setHookState(await fetch(API_URL.hooks, { cache: "no-store" }).then((r) => r.json()));
+    } catch {
+      setHookState(null);
+    }
+  }, []);
+  useEffect(() => {
+    if (open && section === "hooks") void loadHooks();
+  }, [open, section, loadHooks]);
+  async function hookTrust(digest: string, grant: boolean) {
+    setHookBusy(digest);
+    try {
+      await fetch(grant ? API_URL.hooksTrust : API_URL.hooksRevoke, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ digest }),
+      });
+      await loadHooks();
+    } finally {
+      setHookBusy("");
+    }
+  }
 
   const loadMcp = useCallback(async () => {
     try {
@@ -877,6 +905,86 @@ export default function SettingsPage({
                   每个工具的名字是 <code className="mcp-inline">mcp__服务器__工具</code>；
                   MCP 调用默认按高风险走审批，可以在配置里给某个服务器加 <code className="mcp-inline">"risk": 1</code> 降级。
                 </div>
+              </Card>
+            </>
+          )}
+
+          {section === "hooks" && (
+            <>
+              <Card title="Hooks 钩子">
+                <Row
+                  label="状态"
+                  desc="配置写在 data/hooks.json（全局）与工作区 .c4e/hooks.json（项目）"
+                >
+                  <span className={`zc-badge${hookState?.enabled ? " ok" : ""}`}>
+                    {hookState ? (hookState.enabled ? "已启用" : "未启用") : "读取中…"}
+                  </span>
+                </Row>
+                <div className="zc-empty">
+                  在 <code className="mcp-inline">SessionStart / UserPromptSubmit / PreToolUse / PostToolUse / Stop</code>{" "}
+                  五个节点执行你配置的命令。PreToolUse 可以用退出码 2 或 stdout JSON 阻断工具调用；
+                  其余 hook 的附加上下文会注入本轮提示。默认关闭，且项目级 hook 必须先审阅信任。
+                </div>
+                {hookState?.sources.map((s) => (
+                  <div className="mcp-row" key={s.path}>
+                    <div className="mcp-head">
+                      <span className={`mcp-dot ${s.exists ? "ready" : "error"}`} />
+                      <span className="mcp-name">{s.source === "user" ? "全局" : "项目工作区"}</span>
+                      <span className="zc-muted">{s.exists ? `${s.count ?? 0} 条声明` : "没有配置文件"}</span>
+                    </div>
+                    <div className="mcp-target" title={s.path}>{s.path}</div>
+                    {s.error && <div className="mcp-error">{s.error}</div>}
+                  </div>
+                ))}
+              </Card>
+
+              {Boolean(hookState?.pending.length) && (
+                <Card title="待审阅的项目 Hook">
+                  <div className="zc-empty">
+                    项目里的 hook 来自工作区文件，默认不会执行。逐条审阅命令后点「信任」；
+                    声明一改 digest 就变，需要重新批准。
+                  </div>
+                  {hookState?.pending.map((h) => (
+                    <div className="mcp-row" key={h.digest}>
+                      <div className="mcp-head">
+                        <span className="mcp-name">{h.event}</span>
+                        <span className="zc-muted">{h.matcher || "全部工具"}</span>
+                        <button
+                          className="zc-btn primary"
+                          disabled={hookBusy === h.digest}
+                          onClick={() => void hookTrust(h.digest, true)}
+                        >
+                          {hookBusy === h.digest ? "处理中…" : "信任"}
+                        </button>
+                      </div>
+                      <code className="mcp-target">{h.command}</code>
+                      <div className="mcp-target">digest: {h.digest.slice(0, 16)}…</div>
+                    </div>
+                  ))}
+                </Card>
+              )}
+
+              <Card title="已信任">
+                {!hookState?.granted.length ? (
+                  <div className="zc-empty">还没有信任任何项目 hook。</div>
+                ) : (
+                  hookState.granted.map((g) => (
+                    <div className="mcp-row" key={g.digest}>
+                      <div className="mcp-head">
+                        <span className="mcp-name">{g.event}</span>
+                        <span className="mcp-target">{g.matcher || "全部"}</span>
+                        <button
+                          className="zc-btn"
+                          disabled={hookBusy === g.digest}
+                          onClick={() => void hookTrust(g.digest, false)}
+                        >
+                          {hookBusy === g.digest ? "处理中…" : "撤销"}
+                        </button>
+                      </div>
+                      <code className="mcp-target">{g.command}</code>
+                    </div>
+                  ))
+                )}
               </Card>
             </>
           )}

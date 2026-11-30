@@ -49,6 +49,11 @@ export const API_URL = {
   // MCP：服务器状态与手动重连（工具由后端平铺成原生工具，前端只负责展示）
   mcp: `${API_BASE}/mcp`,
   mcpReload: `${API_BASE}/mcp/reload`,
+  // Hooks：生命周期钩子配置、项目 hook 信任审批、执行审计
+  hooks: `${API_BASE}/hooks`,
+  hooksTrust: `${API_BASE}/hooks/trust`,
+  hooksRevoke: `${API_BASE}/hooks/revoke`,
+  hooksAudit: `${API_BASE}/hooks/audit`,
   // root = 会话所属分组的文件夹；文件面板按分组取数，不是全机一个根
   tree: (path: string, root?: string) =>
     `${API_BASE}/files/tree?path=${encodeURIComponent(path)}${
@@ -231,4 +236,25 @@ export type McpState = {
   /** 配置那段 JSON 解析失败时的说明（服务器一个都不会启动） */
   configError?: string;
   configured?: number;
+};
+
+export type HookDef = {
+  source: "user" | "project";
+  event: string;
+  matcher: string;
+  command: string;
+  timeoutMs: number;
+  onError: string;
+  digest: string;
+};
+
+export type HooksState = {
+  enabled: boolean;
+  timeoutMs: number;
+  maxOutputBytes: number;
+  sources: Array<{ source: string; path: string; exists: boolean; count?: number; error?: string }>;
+  hooks: HookDef[];
+  /** 项目级 hook 需先审阅再信任才会执行（digest 一变就重新进入待审） */
+  pending: HookDef[];
+  granted: Array<{ digest: string; event: string; matcher: string; command: string; grantedAt: number }>;
 };
