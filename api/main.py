@@ -49,7 +49,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from app import context as ctx_util
+from app import checkpoints, context as ctx_util
 from app import db, events, memory, paths, present, permissions, search, snapshot, web
 from app import mcp, settings_store, subagent
 from app.agent import get_agent, rebuild_thread_from_events, stream_events
@@ -326,7 +326,46 @@ async def patch_session(session_id: str, request: Request):
 @app.delete("/api/sessions/{session_id}")
 def delete_session(session_id: str):
     db.delete_session(session_id)
+    checkpoints.delete_session(session_id)  # 文件快照跟着会话走，不留孤儿
     return {"ok": True}
+
+
+@app.post("/api/sessions/{session_id}/rewind")
+async def rewind_session(session_id: str, request: Request):
+    """回滚到某条用户消息刚发出、还没回答的时刻（对照 ZCode rewind 语义）。
+
+    同刀三件事：日志从该轮截断、内核状态重建、工作区文件还原成轮前快照。
+    回滚后这条用户消息保留（用户可以编辑重发或直接重试）——这是主流的
+    "回到发送前"语义，不是"删除这条消息"。
+    """
+    body = await request.json()
+    message_id = (body.get("messageId") or "").strip()
+    if not message_id:
+        raise HTTPException(status_code=400, detail="缺少 messageId")
+    if db.running_sessions().get(session_id):
+        raise HTTPException(status_code=409, detail="这一轮还在生成中，先停止再回滚")
+
+    anchor = events.find_turn_anchor(session_id, message_id)
+    if not anchor:
+        raise HTTPException(status_code=404, detail="没有找到这条消息对应的轮次")
+
+    # 1) 文件还原（先还原再动日志：还原失败就直接报错，日志保持完整）
+    session = db.get_session(session_id)
+    workspace = (session or {}).get("workspace") or ""
+    files = {"ok": True, "restored": 0, "removed": 0, "note": ""}
+    if workspace and checkpoints.has(session_id, anchor["turnId"]):
+        files = checkpoints.restore(session_id, Path(workspace), anchor["turnId"])
+    elif workspace:
+        files["note"] = "没有这一轮的文件快照（旧对话或首轮），只回滚了对话记录"
+
+    # 2) 日志截断 + 3) 重建用户消息（保留原文与 id，用户可编辑重发）
+    events.truncate_from(session_id, anchor["seq"])
+    events.begin_turn(session_id, anchor["text"], message_id=anchor["messageId"])
+    # begin_turn 会把会话标成"运行中"——回滚并不执行任何东西，立刻清掉，
+    # 否则侧栏会一直转圈、新的消息也被 409 挡住
+    db.clear_running(session_id)
+    rebuild_thread_from_events(session_id)
+    return {"ok": True, "turnId": anchor["turnId"], "files": files}
 
 
 @app.post("/api/sessions/{session_id}/restore")
@@ -747,12 +786,31 @@ async def chat(request: Request):
     async def agen():
         box: dict[str, Any] = {"presented": [], "changed": [], "status": "ok"}
         recorder = TurnRecorder(session_id, turn["turnId"])
+        # 空轮检测：上游瞬时故障时模型一个字都不吐，turn 照样 ok 结束——
+        # 用户看到的是"没反应"。有实质内容（文本增量/工具调用/子代理帧）才算数。
+        saw_content = False
         try:
             async for sse_frame in _async_frames(agent, messages, session_id, group, box):
                 if '"tool-input-available"' in sse_frame:
                     USAGE["tool_calls"] += 1
+                if any(
+                    marker in sse_frame
+                    for marker in ('"text-delta"', '"tool-input-available"', '"data-subagent"')
+                ):
+                    saw_content = True
                 recorder.feed(sse_frame)
                 yield sse_frame
+            if not saw_content and box["status"] == "ok":
+                box["status"] = "empty"
+                events.append(session_id, turn["turnId"], events.NOTICE, {
+                    "kind": "empty-turn",
+                    "text": "本轮没有生成任何内容（上游模型瞬时故障）。请直接重试。",
+                })
+                err = json.dumps(
+                    {"type": "error", "errorText": "本轮没有生成任何内容（上游模型瞬时故障），请重试"},
+                    ensure_ascii=False,
+                )
+                yield f"data: {err}\n\n"
         except Exception:
             box["status"] = "error"
             raise
@@ -811,6 +869,11 @@ async def _async_frames(
         block = memory.compose(session_id, group["id"])["text"]
         mtoken = memory.set_block(block)
         before = snapshot.take(workspace)
+        # 轮前文件快照（对照 ZCode git checkpoint）：回滚 = 会话截断 + 文件还原，
+        # 两者必须同刀。失败不抛——快照是保险，不该弄坏这轮对话。
+        ck_turn = (db.running_sessions().get(session_id) or {}).get("turnId") or ""
+        if ck_turn:
+            checkpoints.capture(session_id, Path(workspace), ck_turn)
         # 子智能体的面板帧也走这条队列：task 工具在执行期间直接把
         # data-subagent 帧推进来，SSE 那头不需要感知"哪条帧来自哪个代理"
         semit = subagent.set_emitter(

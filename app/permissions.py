@@ -37,7 +37,7 @@ from typing import Any, Literal
 
 from langchain_core.messages import ToolMessage
 
-from . import db, events, paths, settings_store
+from . import db, events, paths, plan, settings_store
 
 Mode = Literal["read-only", "workspace-write", "danger-full-access"]
 Policy = Literal["ask", "never"]
@@ -81,6 +81,10 @@ RISK: dict[str, int] = {
     "shell_run": 2,
     # 杀进程树和 shell 同级：错杀别人的进程是真实破坏
     "job_kill": 2,
+    # 技能加载是纯读，计划模式两个工具本身零副作用
+    "load_skill": 0,
+    "enter_plan_mode": 0,
+    "exit_plan_mode": 0,
 }
 
 # 会改动磁盘的工具：只读模式必须拒绝（不是"问一下"，因为只读是硬边界）
@@ -181,6 +185,11 @@ def decide(
     mode = policy["mode"]
     risk = classify(tool)
     args = args or {}
+
+    # 计划模式（对照 dsh plan-mode / ZCode EnterPlanMode）：先于一切放行规则。
+    # 连 allowTools 白名单也拦——计划模式是"只读调研"的硬边界，不是提示词约定。
+    if risk >= 1 and tool not in plan.EXEMPT and plan.is_active(session_id):
+        return "deny", "计划模式中只读：完成调研后用 exit_plan_mode 提交计划，用户批准后才能执行"
 
     if tool in policy["allowTools"] and not (mode == "read-only" and risk >= 1):
         return "allow", "已加入允许列表"

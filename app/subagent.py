@@ -84,7 +84,11 @@ def _sub_tools(kind: str) -> list:
     if spec["tools"] == "ro":
         return [t for t in TOOLS if t.name in READ_ONLY]
     # general-purpose 拿全部工具，唯独没有 task 自己（Claude Code 同规则，防递归）
-    return [*TOOLS, *mcp_tools.build_mcp_tools()]
+    # 也没有计划模式工具：计划是主对话与用户之间的约定，子代理不该碰
+    return [
+        t for t in [*TOOLS, *mcp_tools.build_mcp_tools()]
+        if t.name not in ("enter_plan_mode", "exit_plan_mode")
+    ]
 
 
 @tool

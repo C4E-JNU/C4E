@@ -30,7 +30,7 @@ from pathlib import Path
 
 from langchain_core.tools import tool
 
-from . import context, jobs, mcp_tools, permissions, present, shell, web
+from . import context, jobs, mcp_tools, permissions, plan as plan_mode, present, shell, skills, web
 from .paths import current_cwd, resolve_in
 
 _OPS = {
@@ -427,6 +427,56 @@ def web_fetch(url: str) -> str:
 
 
 @tool
+def load_skill(name: str) -> str:
+    """加载一个技能的完整说明书。可用技能清单在系统提示里（只有名字和描述）。
+
+    技能是某个领域的操作手册（如文献整理、图表规范）。执行相关任务前先加载，
+    按说明书操作，不要凭想象发挥。
+    """
+    body = skills.read_skill(name)
+    if body is None:
+        avail = "、".join(s["name"] for s in skills.list_skills()) or "（当前没有安装任何技能）"
+        return f"没有叫「{name}」的技能。可用的技能：{avail}"
+    return body or "（这个技能没有正文内容）"
+
+
+@tool
+def enter_plan_mode() -> str:
+    """进入计划模式：先只读调研，产出计划，经用户批准后再动手执行。
+
+    复杂任务（改动多个文件、跑命令、影响范围大）建议先进计划模式：读文件、
+    搜索、查网页都不受限；写文件和执行命令会被拒绝，直到用户批准你的计划。
+    """
+    plan_mode.set_plan(permissions.current_session(), True)
+    return (
+        "已进入计划模式。现在只能做只读调研（files_read/files_list/files_glob/"
+        "search_grep/web_search/web_fetch）；写文件与执行命令会被拒绝。"
+        "完成调研后，把完整计划用 exit_plan_mode 提交给用户批准。"
+    )
+
+
+@tool
+def exit_plan_mode(plan: str) -> str:
+    """提交执行计划，请求用户批准。批准后自动退出计划模式，恢复全部工具。
+
+    plan 写清楚：要改哪些文件、跑哪些命令、预期结果与风险。用户批准后才会放行。
+    """
+    sid = permissions.current_session()
+    if not plan_mode.is_active(sid):
+        return "当前不在计划模式里，不需要提交计划，直接执行即可。"
+    outcome = permissions.request_approval(
+        sid, "exit_plan_mode", {"plan": plan}, "请求批准执行计划", ""
+    )
+    if outcome != "allowed-once":
+        return (
+            "用户没有批准这份计划（拒绝了或没来得及确认）。"
+            "如果用户给了反馈，按反馈调整；然后用 exit_plan_mode 重新提交。"
+        )
+    plan_mode.set_plan(sid, False)
+    return "计划已获用户批准，已退出计划模式，全部工具恢复可用。开始按计划执行。"
+
+
+@tool
 def present_file(path: str, title: str = "") -> str:
     """把工作目录里的一个文件标记为本轮产出（会在右侧"产物"里置顶显示）。
 
@@ -448,6 +498,7 @@ TOOLS = [
     search_grep, shell_run, code_run_python,
     job_list, job_output, job_kill,
     todo_write,
+    load_skill, enter_plan_mode, exit_plan_mode,
     web_search, web_fetch, present_file,
 ]
 
@@ -466,6 +517,9 @@ TOOL_SPEC: dict[str, dict[str, str]] = {
     "job_output": {"label": "后台任务输出", "intent": "terminal", "hint": "任务 id"},
     "job_kill": {"label": "终止后台任务", "intent": "terminal", "hint": "任务 id"},
     "todo_write": {"label": "更新任务清单", "intent": "todo", "hint": "待办与状态"},
+    "load_skill": {"label": "加载技能", "intent": "read", "hint": "技能名"},
+    "enter_plan_mode": {"label": "进入计划模式", "intent": "generic", "hint": ""},
+    "exit_plan_mode": {"label": "提交计划", "intent": "generic", "hint": "计划全文"},
     "web_search": {"label": "搜索网页", "intent": "web", "hint": "搜索词与来源"},
     "web_fetch": {"label": "抓取网页", "intent": "web", "hint": "URL 与正文"},
     "present_file": {"label": "登记产出", "intent": "generic", "hint": "文件与标题"},

@@ -34,7 +34,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_deepseek import ChatDeepSeek
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from . import events, mcp, memory, permissions, settings_store
+from . import checkpoints, events, mcp, memory, permissions, plan, settings_store, skills
 from .config import settings
 from .mcp_tools import build_mcp_tools
 from .tools import TOOLS
@@ -110,6 +110,17 @@ def _build_middleware(cfg: dict):
         parts = [settings.system_prompt]
         if extra:
             parts.append(extra)
+        # 技能清单（metadata-first，主流做法）：只有名字+描述，全文按需加载
+        skills_block = skills.prompt_section()
+        if skills_block:
+            parts.append(skills_block)
+        # 计划模式提示：守卫负责硬拦截，这里负责让模型知道自己处于什么状态
+        if plan.is_active(permissions.current_session()):
+            parts.append(
+                "## 计划模式\n你处于计划模式：只读调研中，写文件与执行命令已被拒绝。\n"
+                "完成调研后调用 exit_plan_mode 提交完整计划（改哪些文件、跑哪些命令、"
+                "预期结果），等用户批准。"
+            )
         if block:
             parts.append(block)
         return "\n\n".join(parts)

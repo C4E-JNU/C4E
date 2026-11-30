@@ -132,6 +132,7 @@ tests/
   test_subagent.py   子智能体：工具集边界（只读/防递归）、开关联动、快照发射
   test_history.py    编辑/重新生成：锚点定位、日志截断、内核投影重建、连续操作
   test_p0.py         P0 批次：todo 校验、glob、后台任务生命周期、上传与重名去重
+  test_p1.py         P1 批次：技能发现/加载、计划模式拦截与往返、检查点还原/裁剪、回滚端点
   fixtures/          mcp_demo_server.py：MCP 端到端与演示用的示例服务器
 Dockerfile / docker-compose.yml
 workspace/          默认工作区（分组目录建在它下面）
@@ -180,23 +181,37 @@ workspace/          默认工作区（分组目录建在它下面）
     `node_modules`，不写这条，代码块着色/列表圆点/表格边框全部缺失。文件浮窗按类型分发：
     图片/音视频/PDF/HTML(sandbox iframe)/SVG/Markdown/CSV(表格)/JSON，二进制给下载；
     大文件走 `/api/files/raw`（`CSP: sandbox`、嗅探防护、可选附件下载头）。
+17. **检查点/回滚 = 消息与文件同刀**（`app/checkpoints.py`）：对照 ZCode gitCheckpointService +
+    rewind、dsh session-checkpoint-policy。每轮执行前把工作区快照成 zip（`data/checkpoints/<会话>/<轮>.zip`，
+    排除 `.git/.venv/node_modules/.c4e/.spill` 等，保留最近 30 份），回滚端点三件事同做：文件还原成
+    轮前状态 + 日志从该轮截断 + 内核重建——只回文件不回日志，模型下轮还会按旧认知继续写；只回日志不回
+    文件，文件系统与对话记录就分叉。ZCode 用 git 做快照，我们不要求工作区是 git 仓库。用户消息本身
+    保留（"回到发送前"语义），可编辑重发。
+18. **Skills 走 metadata-first**（`app/skills.py`）：对照 dsh packages/skill 与 ZCode skillsService——
+    技能 = 目录 + SKILL.md（frontmatter name/description），单层发现，工作区 `.c4e/skills` 覆盖全局
+    `data/skills`；**只把名字与一句描述注入 system prompt**，全文由模型按需 `load_skill` 加载
+    （100KB 上限）。全量注入是 Claude Code 早期踩过的坑。
+19. **Plan 模式是权限层的硬边界**（`app/plan.py`）：对照 dsh plan-mode 与 ZCode EnterPlanMode/
+    ExitPlanMode。进入后 risk ≥ 1 的工具一律拒绝（白名单也拦，只读调研不受限），`exit_plan_mode`
+    走审批流：用户批准才退出并恢复全部工具，超时/拒绝仍是只读（fail-closed）。
 
 ## 当前能力边界
 
-已落地：16 个工具 + 意图化工具卡（含 todo_write 任务清单、files_glob、后台任务三件套 job_list/output/kill、shell_run 后台参数）、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
+已落地：20 个工具 + 意图化工具卡（含 todo_write 任务清单、files_glob、后台任务三件套 job_list/output/kill、shell_run 后台参数）、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
 产物双源、三层记忆与全参数上下文配置、权限三档 + 审批 + 审计、命令执行与拒绝列表、
 联网搜索（带来源）与安全抓取、全局搜索、定时任务、MCP 客户端（stdio/HTTP + 审批）、
 子智能体（task 工具 + 实时面板）、富文本渲染与文件预览、消息复制/编辑/重新生成、消息排队（busy 时提交自动补发）、文件上传（composer 回形针 → @路径引用）、
+检查点/回滚（每轮前 zip 快照 + 消息与文件同刀还原）、Skills（工作区+全局两作用域，metadata 进 prompt + load_skill 按需加载）、
+Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测提示、
 全屏设置、桌面端、单镜像部署。
 
-尚未落地（按优先级，均有 dsh/ZCode 源码级参照）：检查点/回滚（截断机制已具备，差工作区文件快照）、
-Skills（SKILL.md 三作用域发现 + 按需加载）、Plan 模式、Hooks、多模态图片输入（依赖视觉模型）、
-终端 PTY（WebSocket）、向量索引（当前文件搜索是实时扫描，工作区很大时需要索引）。
+尚未落地（按优先级，均有 dsh/ZCode 源码级参照）：Hooks（SessionStart/PreToolUse/PostToolUse/Stop + 信任审批）、
+多模态图片输入（依赖视觉模型）、终端 PTY（WebSocket）、向量索引（当前文件搜索是实时扫描，工作区很大时需要索引）。
 
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 51 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 58 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 

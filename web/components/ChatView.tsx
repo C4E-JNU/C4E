@@ -162,11 +162,13 @@ function MsgOps({
   onCopy,
   onRegenerate,
   onEdit,
+  onRewind,
 }: {
   text: string;
   onCopy: (t: string) => void;
   onRegenerate?: () => void;
   onEdit?: () => void;
+  onRewind?: () => void;
 }) {
   return (
     <div className="msg-ops">
@@ -174,6 +176,15 @@ function MsgOps({
       {onEdit && (
         <button type="button" onClick={onEdit} title="编辑这条消息（它之后的内容会被覆盖）">
           编辑
+        </button>
+      )}
+      {onRewind && (
+        <button
+          type="button"
+          onClick={onRewind}
+          title="回滚到这里：之后的回复与工作区文件改动一起还原"
+        >
+          回滚
         </button>
       )}
       {onRegenerate && (
@@ -190,6 +201,7 @@ function MessageRow({
   onCopy,
   onRegenerate,
   onEdit,
+  onRewind,
   editState,
   onEditText,
   onEditCancel,
@@ -201,6 +213,7 @@ function MessageRow({
   onCopy: (t: string) => void;
   onRegenerate?: () => void;
   onEdit?: () => void;
+  onRewind?: () => void;
   editState?: { text: string };
   onEditText?: (t: string) => void;
   onEditCancel?: () => void;
@@ -253,7 +266,7 @@ function MessageRow({
         <div className="bubble-user">
           <MessageText text={full} onOpenFile={onOpenFile} variant="user" />
         </div>
-        <MsgOps text={full} onCopy={onCopy} onEdit={onEdit} />
+        <MsgOps text={full} onCopy={onCopy} onEdit={onEdit} onRewind={onRewind} />
       </div>
     );
   }
@@ -596,7 +609,7 @@ export default function ChatView({
       是把 messageId 之后的对话全部丢弃；我们没有版本树兜底，丢弃前必须问一声
       （用户明确要求的特化：提示"会丢失之后的所有产物"）。 */
   const [confirm, setConfirm] = useState<{
-    kind: "edit" | "regen";
+    kind: "edit" | "regen" | "rewind";
     messageId: string;
     text: string;
     lostCount: number;
@@ -636,12 +649,38 @@ export default function ChatView({
     if (!confirm) return;
     if (confirm.kind === "edit") {
       sendMessage({ text: confirm.text, messageId: confirm.messageId });
-    } else {
+    } else if (confirm.kind === "regen") {
       void regenerate({ messageId: confirm.messageId });
+    } else {
+      // 回滚（ZCode rewind 语义）：日志截断 + 内核重建 + 文件还原，服务端一把完成；
+      // 完成后重挂消息列表（histVersion 会从事件日志重新派生）
+      void (async () => {
+        try {
+          const r = await fetch(API_URL.rewind(id), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ messageId: confirm.messageId }),
+          });
+          const d = (await r.json()) as { error?: string; detail?: string; files?: { restored?: number; removed?: number; note?: string } };
+          if (!r.ok || d.error || d.detail) {
+            setToast(String(d.error || d.detail || "回滚失败"));
+          } else {
+            const f = d.files || {};
+            setToast(
+              f.note ? f.note :
+              `已回滚（文件还原 ${f.restored ?? 0} 个，删除 ${f.removed ?? 0} 个）`,
+            );
+            onResync?.();
+          }
+        } catch {
+          setToast("回滚失败：请检查后端服务");
+        }
+        window.setTimeout(() => setToast(""), 2600);
+      })();
     }
     setConfirm(null);
     setEditing(null);
-    setInput("");
+    if (confirm.kind === "edit") setInput("");
   }
 
   const loadPerm = useCallback(async () => {
@@ -821,6 +860,17 @@ export default function ChatView({
                     ? () => setEditing({ id: m.id, text: messagesText(m) })
                     : undefined
                 }
+                onRewind={
+                  m.role === "user" && !busy
+                    ? () =>
+                        setConfirm({
+                          kind: "rewind",
+                          messageId: m.id,
+                          text: "",
+                          lostCount: messages.length - i - 1,
+                        })
+                    : undefined
+                }
                 editState={editing?.id === m.id ? { text: editing.text } : undefined}
                 onEditText={(t) =>
                   setEditing((e) => (e && e.id === m.id ? { id: e.id, text: t } : e))
@@ -869,14 +919,28 @@ export default function ChatView({
               <button className="icon-btn" onClick={() => setConfirm(null)} title="取消">×</button>
             </div>
             <div className="modal-body confirm-body">
-              <p>
-                {confirm.kind === "edit" ? "编辑这条消息" : "重新生成这条回复"}会把它之后的
-                <b> {confirm.lostCount} 条消息</b>全部从对话中移除，
-                包括工具调用记录、子智能体报告等产物。
-              </p>
-              <p className="confirm-dim">
-                已写入工作区的文件不会被删除，但对话里将看不到对应的记录，也没有版本历史可回退。
-              </p>
+              {confirm.kind === "rewind" ? (
+                <>
+                  <p>
+                    回滚到这条消息：之后的 <b>{confirm.lostCount} 条消息</b>和对应产物记录会被移除，
+                    <b>工作区文件会还原到这条消息发出前的状态</b>。
+                  </p>
+                  <p className="confirm-dim">
+                    这条消息本身会保留，你可以编辑后重发或直接重试。此操作不可恢复。
+                  </p>
+                </>
+              ) : (
+                <>
+                  <p>
+                    {confirm.kind === "edit" ? "编辑这条消息" : "重新生成这条回复"}会把它之后的
+                    <b> {confirm.lostCount} 条消息</b>全部从对话中移除，
+                    包括工具调用记录、子智能体报告等产物。
+                  </p>
+                  <p className="confirm-dim">
+                    已写入工作区的文件不会被删除，但对话里将看不到对应的记录，也没有版本历史可回退。
+                  </p>
+                </>
+              )}
             </div>
             <div className="modal-foot">
               <button className="zc-btn" onClick={() => setConfirm(null)}>取消</button>
