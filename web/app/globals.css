@@ -2744,6 +2744,48 @@ button { cursor: pointer; color: inherit; border: none; background: transparent;
   white-space: nowrap;
 }
 .tc-sources { display: flex; flex-direction: column; gap: 2px; }
+
+/* ---- 任务清单卡（todo_write，对照 dsh checklist / ZCode TaskList） ---- */
+.tdo-list { display: flex; flex-direction: column; gap: 2px; padding: 4px 0; }
+.tdo-item { display: flex; align-items: baseline; gap: 9px; padding: 3px 14px; font-size: 12.5px; line-height: 1.6; }
+.tdo-mark { flex: none; width: 15px; height: 15px; display: grid; place-items: center; transform: translateY(2px); }
+.tdo-ring {
+  width: 10px; height: 10px; border-radius: 50%;
+  border: 1.5px solid var(--color-foreground-subtlest);
+  display: block;
+}
+.tdo-item.doing .tdo-ring {
+  border-color: var(--color-warning, #b45309);
+  border-top-color: transparent;
+  animation: tc-spin 0.9s linear infinite;
+}
+@keyframes tc-spin { to { transform: rotate(360deg); } }
+.tdo-item.done .tdo-mark { color: var(--color-success); }
+.tdo-txt { color: var(--color-foreground); }
+.tdo-item.done .tdo-txt { color: var(--color-foreground-subtlest); text-decoration: line-through; }
+.tdo-item.doing .tdo-txt { color: var(--color-foreground); font-weight: 500; }
+
+/* ---- 消息队列（busy 时提交的消息，turn 结束自动补发） ---- */
+.msg-queue {
+  margin: 0 16px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-card);
+}
+.msg-queue-cap { font-size: 11px; color: var(--color-foreground-subtlest); margin-bottom: 2px; }
+.msg-queue-item { display: flex; align-items: center; gap: 8px; }
+.msg-queue-txt {
+  flex: 1;
+  font-size: 12.5px;
+  color: var(--color-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .tc-source { display: flex; gap: 8px; padding: 6px 8px; border-radius: 5px; align-items: flex-start; }
 .tc-source:hover { background: var(--color-hover); }
 .tc-src-no {

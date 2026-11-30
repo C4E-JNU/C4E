@@ -66,15 +66,21 @@ RISK: dict[str, int] = {
     "calculator": 0,
     "files_read": 0,
     "files_list": 0,
+    "files_glob": 0,
+    "todo_write": 0,
     "search_grep": 0,
     "search_local": 0,
     "present_file": 0,
+    "job_list": 0,
+    "job_output": 0,
     "files_write": 1,
     "files_edit": 1,
     "web_search": 1,
     "web_fetch": 1,
     "code_run_python": 2,
     "shell_run": 2,
+    # 杀进程树和 shell 同级：错杀别人的进程是真实破坏
+    "job_kill": 2,
 }
 
 # 会改动磁盘的工具：只读模式必须拒绝（不是"问一下"，因为只读是硬边界）

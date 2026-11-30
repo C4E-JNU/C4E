@@ -30,7 +30,7 @@ from pathlib import Path
 
 from langchain_core.tools import tool
 
-from . import context, mcp_tools, permissions, present, shell, web
+from . import context, jobs, mcp_tools, permissions, present, shell, web
 from .paths import current_cwd, resolve_in
 
 _OPS = {
@@ -247,14 +247,132 @@ def search_grep(pattern: str, path: str = ".", max_results: int = 30) -> str:
 
 
 @tool
-def shell_run(command: str, timeout: int = 0) -> str:
+def shell_run(command: str, timeout: int = 0, run_in_background: bool = False) -> str:
     """在工作目录执行一条 shell 命令，返回退出码与输出。
 
     适合装依赖、跑测试、git 操作、调用命令行工具。timeout 为 0 表示用设置里的默认值。
     危险命令会被拒绝列表拦下；高风险命令会先请求用户授权。
+    长任务（dev server、构建、长测试）传 run_in_background=True：立即返回 job id，
+    用 job_output 看增量日志、job_kill 终止——不要在前台傻等到超时。
     """
+    if run_in_background:
+        r = jobs.start(command)
+        if not r.get("ok"):
+            return f"启动失败：{r.get('error')}"
+        return f"已后台启动 {r['id']}（pid={r['pid']}）：$ {command}\n用 job_output(job_id='{r['id']}') 查看输出，job_kill 终止。"
     result = shell.run(command, timeout or None)
     return shell.format_result(result)
+
+
+# ---- 后台任务控制三件套（对照 dsh packages/jobs 的 job_list/job_output/job_kill）----
+
+@tool
+def job_list() -> str:
+    """列出当前会话里的后台任务（运行状态、命令、运行时长、输出行数）。"""
+    rows = jobs.list_jobs()
+    if not rows:
+        return "（当前没有后台任务）"
+    lines = []
+    for r in rows:
+        flag = "运行中" if not r["done"] else ("已终止" if r["killed"] else f"exit={r['exitCode']}")
+        lines.append(f"{r['id']}  [{flag}]  {r['seconds']}s  {r['lines']}行  $ {r['command'][:80]}")
+    return "\n".join(lines)
+
+
+@tool
+def job_output(job_id: str, tail: int = 80) -> str:
+    """查看一个后台任务的输出（默认最后 80 行）。命令是否跑完也在这里看。"""
+    r = jobs.output(job_id, max(10, min(tail, 400)))
+    if not r.get("ok"):
+        return f"{r.get('error')}"
+    head = f"{r['id']}  [{r['status']}]  共 {r['totalLines']} 行，显示末尾："
+    return f"{head}\n{r['output']}"
+
+
+@tool
+def job_kill(job_id: str) -> str:
+    """终止一个还在运行的后台任务（按进程树杀，不留孤儿进程）。"""
+    r = jobs.kill(job_id)
+    return str(r.get("error") or r.get("result") or r)
+
+
+@tool
+def todo_write(todos: list[dict]) -> str:
+    """维护当前任务的待办清单（对照 dsh todo_write / ZCode TodoWrite 的主流语义）。
+
+    收到复杂任务（≥3 步）时先列清单再动手；每完成/开始一项就更新状态。
+    todos 每项：{"content": "做什么", "status": "pending|in_progress|completed",
+    "activeForm": "进行中显示的说法（可选）"}。
+    规则：同时只允许一项 in_progress；已完成项保留在清单里（别删）。
+    """
+    if not isinstance(todos, list):
+        return "参数必须是数组"
+    _ALLOWED = {"pending", "in_progress", "completed"}
+    cleaned: list[dict] = []
+    problems: list[str] = []
+    for i, t in enumerate(todos):
+        if not isinstance(t, dict) or not str(t.get("content", "")).strip():
+            problems.append(f"第 {i + 1} 项缺少 content")
+            continue
+        status = str(t.get("status") or "pending")
+        if status not in _ALLOWED:
+            problems.append(f"第 {i + 1} 项 status 非法：{status}")
+            continue
+        cleaned.append(
+            {
+                "content": str(t["content"]).strip()[:200],
+                "status": status,
+                "activeForm": str(t.get("activeForm") or "").strip()[:60],
+            }
+        )
+    if problems:
+        return "清单没写进去：" + "；".join(problems)
+    running = [t for t in cleaned if t["status"] == "in_progress"]
+    if len(running) > 1:
+        return (
+            "清单没写进去：同时进行中的任务只能有一项，现在是 "
+            + "、".join(t["content"] for t in running)
+        )
+    done = sum(1 for t in cleaned if t["status"] == "completed")
+    cur = running[0]["content"] if running else "（无）"
+    return f"任务清单已更新：{len(cleaned)} 项，已完成 {done}，进行中：{cur}"
+
+
+@tool
+def files_glob(pattern: str, path: str = ".") -> str:
+    """在工作目录内按通配模式找文件，返回按修改时间倒序的路径列表。
+
+    pattern 支持 * 和 **，如 "**/*.py"、"data/*.csv"、"*.md"。
+    只知道文件名大概长相时用它，比 files_list 逐层翻目录快得多。
+    自动跳过 node_modules / .git / .venv / .spill 这类目录。
+    """
+    import glob as _glob
+
+    try:
+        base = _resolve(path)
+        hits: list[tuple[Path, float]] = []
+        for p in _glob.glob(str(base / pattern), recursive=True):
+            fp = Path(p)
+            if not fp.is_file():
+                continue
+            if any(seg in fp.parts for seg in (".git", ".venv", "node_modules", ".spill", "__pycache__", ".next")):
+                continue
+            if _sensitive(fp):
+                continue
+            try:
+                hits.append((fp, fp.stat().st_mtime))
+            except OSError:
+                continue
+        hits.sort(key=lambda x: -x[1])
+        out = []
+        for fp, _mt in hits[:200]:
+            rel = fp.relative_to(base) if fp.is_relative_to(base) else fp
+            out.append(f"{rel.as_posix()}  ({fp.stat().st_size} B)")
+        if len(hits) > 200:
+            out.append(f"…（共 {len(hits)} 个，只显示前 200）")
+        return context.spill(f"glob-{pattern[:30]}", "\n".join(out) if out else "无匹配文件")
+    except Exception as exc:
+        return f"查找失败：{exc}"
 
 
 @tool
@@ -326,8 +444,10 @@ def present_file(path: str, title: str = "") -> str:
 
 
 TOOLS = [
-    calculator, files_read, files_list, files_write, files_edit,
+    calculator, files_read, files_list, files_glob, files_write, files_edit,
     search_grep, shell_run, code_run_python,
+    job_list, job_output, job_kill,
+    todo_write,
     web_search, web_fetch, present_file,
 ]
 
@@ -336,11 +456,16 @@ TOOL_SPEC: dict[str, dict[str, str]] = {
     "calculator": {"label": "计算", "intent": "generic", "hint": "算式"},
     "files_read": {"label": "读取文件", "intent": "read", "hint": "路径与行范围"},
     "files_list": {"label": "列出文件", "intent": "read", "hint": "目录"},
+    "files_glob": {"label": "按模式找文件", "intent": "search", "hint": "通配模式"},
     "files_write": {"label": "写入文件", "intent": "diff", "hint": "路径与内容"},
     "files_edit": {"label": "编辑文件", "intent": "diff", "hint": "原文与新内容"},
     "search_grep": {"label": "搜索内容", "intent": "search", "hint": "关键词与范围"},
     "shell_run": {"label": "运行命令", "intent": "terminal", "hint": "命令"},
     "code_run_python": {"label": "运行代码", "intent": "terminal", "hint": "代码"},
+    "job_list": {"label": "后台任务列表", "intent": "terminal", "hint": ""},
+    "job_output": {"label": "后台任务输出", "intent": "terminal", "hint": "任务 id"},
+    "job_kill": {"label": "终止后台任务", "intent": "terminal", "hint": "任务 id"},
+    "todo_write": {"label": "更新任务清单", "intent": "todo", "hint": "待办与状态"},
     "web_search": {"label": "搜索网页", "intent": "web", "hint": "搜索词与来源"},
     "web_fetch": {"label": "抓取网页", "intent": "web", "hint": "URL 与正文"},
     "present_file": {"label": "登记产出", "intent": "generic", "hint": "文件与标题"},

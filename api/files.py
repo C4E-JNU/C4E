@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, File, Query, UploadFile
 from fastapi.responses import FileResponse
 
 from app import db, paths
@@ -141,6 +141,43 @@ def read(path: str = Query(...), root: str = "", offset: int = 0, limit: int = 4
             "limit": limit,
             "size": target.stat().st_size,
         }
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
+@router.post("/upload")
+async def upload(root: str = "", file: UploadFile = File(...)):
+    """把用户上传的文件存进工作区（对照 dsh file-upload / ZCode attachments 的主流语义）。
+
+    - 只落在已注册的分组目录或默认工作区（复用 _root 的授权逻辑，root 不是凭证）
+    - 文件名只取 basename，杜绝路径逃逸；重名自动加序号，不覆盖已有文件
+    - 上限 20MB：聊天上传是"给 Agent 用的素材"，不是网盘
+    返回相对路径，前端把它以 @path 插进输入框，模型用 files_read 读。
+    """
+    MAX = 20 * 1024 * 1024
+    try:
+        base = _root(root)
+        base.mkdir(parents=True, exist_ok=True)
+        raw_name = Path(file.filename or "").name  # basename：Windows 盘符/分隔符全去掉
+        if not raw_name or raw_name in {".", ".."}:
+            return {"error": "文件名无效"}
+        target = base / raw_name
+        stem, suffix = target.stem, target.suffix
+        n = 1
+        while target.exists():
+            target = base / f"{stem} ({n}){suffix}"
+            n += 1
+        size = 0
+        with target.open("wb") as out:
+            while chunk := await file.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX:
+                    out.close()
+                    target.unlink(missing_ok=True)
+                    return {"error": f"超过 20MB 上限（{raw_name}）"}
+                out.write(chunk)
+        rel = target.relative_to(base).as_posix()
+        return {"path": rel, "name": target.name, "size": size, "root": str(base)}
     except Exception as exc:
         return {"error": str(exc)}
 

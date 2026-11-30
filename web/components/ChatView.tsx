@@ -437,6 +437,9 @@ function Composer({
   onModelPicked: (v: string) => void;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  /** 上传中：按钮转圈禁用，防止重复提交 */
+  const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
     const el = ref.current;
@@ -444,6 +447,33 @@ function Composer({
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   }, [value]);
+
+  /** 上传到工作区后把 @path 追加到输入框末尾（对照 dsh file-upload → @file 提及） */
+  async function uploadFiles(files: FileList | null) {
+    if (!files?.length) return;
+    setUploading(true);
+    try {
+      for (const f of Array.from(files)) {
+        const fd = new FormData();
+        fd.append("file", f);
+        const r = await fetch(API_URL.filesUpload(root), { method: "POST", body: fd });
+        const d = (await r.json()) as { path?: string; error?: string };
+        if (d.path) {
+          const token = `@${d.path} `;
+          const el = ref.current;
+          const cur = el ? el.value : value;
+          onChange(`${cur}${cur && !cur.endsWith(" ") ? " " : ""}${token}`);
+        } else {
+          window.alert(d.error || "上传失败");
+        }
+      }
+    } catch {
+      window.alert("上传失败：请检查后端服务");
+    } finally {
+      setUploading(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  }
 
   function insertMention(path: string) {
     const el = ref.current;
@@ -481,6 +511,22 @@ function Composer({
           placeholder="向 C4E 提问，Enter 发送，Shift+Enter 换行"
         />
         <div className="composer-bar">
+          <button
+            type="button"
+            className="icon-btn"
+            title={uploading ? "上传中…" : "上传文件到工作区，Agent 用 @路径 读取"}
+            onClick={() => fileRef.current?.click()}
+            disabled={uploading}
+          >
+            <Icon name="paperclip" size={16} />
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => void uploadFiles(e.target.files)}
+          />
           <FileMention root={root} onPick={insertMention} />
           <PermissionPicker value={perm} onChange={onPerm} />
           <span className="spacer" />
@@ -555,6 +601,8 @@ export default function ChatView({
     text: string;
     lostCount: number;
   } | null>(null);
+  /** 消息队列：busy 时提交的话先排在这里，turn 结束自动补发 */
+  const [queue, setQueue] = useState<{ id: string; text: string }[]>([]);
 
   const copyText = useCallback(async (t: string) => {
     try {
@@ -567,6 +615,21 @@ export default function ChatView({
   }, []);
 
   const busy = status === "streaming" || status === "submitted";
+
+  // 排队补发：只在 busy→idle 的转折点发下一条（用 ref 记上一拍状态，避免
+  // "队列里剩多条时连发"——sendMessage 的 status 变更比状态渲染慢一拍）。
+  const wasBusy = useRef(false);
+  useEffect(() => {
+    const ended = wasBusy.current && !busy;
+    wasBusy.current = busy;
+    if (!ended || busy || queue.length === 0) return;
+    const next = queue[0];
+    setQueue((q) => (q[0]?.id === next.id ? q.slice(1) : q));
+    onFirstMessage?.(next.text);
+    sendMessage({ text: next.text });
+    // 故意只依赖 busy：queue 的变化不应触发补发，只有"一轮结束"才发
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy]);
 
   /** 确认框点了"覆盖并继续"：走 AI SDK 主流截断语义，服务端同步截断日志 */
   function runConfirm() {
@@ -682,10 +745,17 @@ export default function ChatView({
 
   function send(text?: string) {
     const t = (text ?? input).trim();
-    if (!t || busy) return;
+    if (!t) return;
+    if (busy) {
+      // 排队语义（主流：dsh steering-history / ZCode queue.tsx / ChatGPT）：
+      // 生成中再提交的消息先进队列，这一轮跑完自动按顺序发出，不打断当前回复。
+      setQueue((q) => [...q, { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, text: t }]);
+      if (!text) setInput("");
+      return;
+    }
     onFirstMessage?.(t);
     sendMessage({ text: t });
-    setInput("");
+    if (!text) setInput("");
   }
 
   if (empty) {
@@ -816,6 +886,24 @@ export default function ChatView({
         </div>
       )}
       {toast && <div className="chat-toast">{toast}</div>}
+      {queue.length > 0 && (
+        <div className="msg-queue" role="list" aria-label="排队消息">
+          <div className="msg-queue-cap">排队中 · 当前回复结束后自动发送</div>
+          {queue.map((q) => (
+            <div key={q.id} className="msg-queue-item" role="listitem">
+              <span className="msg-queue-txt">{q.text}</span>
+              <button
+                type="button"
+                className="icon-btn"
+                title="移出队列"
+                onClick={() => setQueue((list) => list.filter((x) => x.id !== q.id))}
+              >
+                <Icon name="close" size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       {approvals.slice(0, 1).map((a) => (
         <ApprovalDock key={a.id} item={a} onDecide={decideApproval} busy={busy} />
       ))}

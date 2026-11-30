@@ -17,7 +17,8 @@ export type IconName =
   | "sliders" | "theme" | "cpu" | "keyboard" | "sparkle" | "wrench"
   | "layers" | "frame" | "shield" | "globe" | "link" | "chart"
   | "chevronDown" | "chevronRight" | "terminal" | "diff" | "search"
-  | "file" | "dot" | "folder" | "close" | "copy" | "check";
+  | "file" | "dot" | "folder" | "close" | "copy" | "check"
+  | "listTodo" | "paperclip";
 
 const PATHS: Record<IconName, ReactNode> = {
   // 常规设置：三条带滑块的横线
@@ -155,6 +156,18 @@ const PATHS: Record<IconName, ReactNode> = {
     </>
   ),
   check: <path d="M5 12.5l4.5 4.5L19 7" />,
+  // 任务清单：带勾选项的列表
+  listTodo: (
+    <>
+      <path d="M4 6.5l1.6 1.6L8.2 5.5" />
+      <path d="M4 15l1.6 1.6L8.2 14" />
+      <path d="M11.5 7h8.5M11.5 16h8.5" />
+    </>
+  ),
+  // 上传附件：回形针
+  paperclip: (
+    <path d="M17.5 11l-6.2 6.2a4 4 0 01-5.7-5.7l7.6-7.6a2.7 2.7 0 013.8 3.8l-7.6 7.6a1.4 1.4 0 01-1.9-1.9l6.5-6.5" />
+  ),
 };
 
 export function Icon({

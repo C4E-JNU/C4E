@@ -62,6 +62,13 @@ export const API_URL = {
     `${API_BASE}/files/read?path=${encodeURIComponent(path)}&offset=${offset}&limit=${limit}${
       root ? `&root=${encodeURIComponent(root)}` : ""
     }`,
+  raw: (path: string, root?: string) =>
+    `${API_BASE}/files/raw?path=${encodeURIComponent(path)}${
+      root ? `&root=${encodeURIComponent(root)}` : ""
+    }`,
+  /** POST multipart：用户上传素材到工作区（对照 dsh file-upload / ZCode attachments） */
+  filesUpload: (root?: string) =>
+    `${API_BASE}/files/upload${root ? `?root=${encodeURIComponent(root)}` : ""}`,
 };
 
 export type ToolSpec = {

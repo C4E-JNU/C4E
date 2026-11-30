@@ -30,6 +30,7 @@ const ICON: Record<string, IconName> = {
   search: "search",
   read: "file",
   web: "globe",
+  todo: "listTodo",
   mcp: "link",
   generic: "dot",
 };
@@ -76,6 +77,12 @@ function summarize(intent: string, input: Record<string, unknown>): string {
     }
     case "agent":
       return str(input.description).slice(0, 72);
+    case "todo": {
+      // 头部摘要 = 进度（dsh：最新事件渲染成 checklist；这里再给头部一个一眼可读的 x/y）
+      const todos = Array.isArray(input.todos) ? input.todos : [];
+      const done = todos.filter((t) => (t as { status?: string })?.status === "completed").length;
+      return todos.length ? `${done}/${todos.length} 完成` : "";
+    }
     case "mcp": {
       // MCP 工具的参数是外部定义的，不猜语义：把"键=值"摊平就够判断这次在干什么
       const pairs = Object.entries(input)
@@ -211,6 +218,35 @@ export default function ToolCard({ name, spec, input, output, state, errorText }
       return <pre className="tc-pre">{outputText.slice(0, 4000)}</pre>;
     }
 
+    if (intent === "todo") {
+      // 任务清单本体：dsh 把最新 todo 事件渲染成 checklist，ZCode 有独立 TaskList
+      // 组件。我们沿用"工具卡即真相"：todo_write 的 input 就是最新清单，展开即见。
+      type Item = { content?: string; status?: string; activeForm?: string };
+      const todos = (Array.isArray(args.todos) ? args.todos : []) as Item[];
+      if (!todos.length) return <div className="tc-empty">{running ? "整理清单中…" : "清单为空"}</div>;
+      return (
+        <div className="tdo-list">
+          {todos.map((t, i) => {
+            const st = t.status === "completed" ? "done" : t.status === "in_progress" ? "doing" : "wait";
+            return (
+              <div key={i} className={`tdo-item ${st}`}>
+                <span className="tdo-mark">
+                  {st === "done" ? (
+                    <Icon name="check" size={13} />
+                  ) : (
+                    <span className="tdo-ring" />
+                  )}
+                </span>
+                <span className="tdo-txt">
+                  {st === "doing" && t.activeForm ? t.activeForm : t.content}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
     if (intent === "agent") {
       // 报告走 markdown：子智能体的产出是要读的文章，不是日志
       if (!outputText) return <div className="tc-empty">{running ? "子智能体运行中，实时步骤见下方面板…" : ""}</div>;
@@ -219,7 +255,8 @@ export default function ToolCard({ name, spec, input, output, state, errorText }
     return <pre className="tc-pre">{outputText.slice(0, 4000) || (running ? "调用中…" : "")}</pre>;
   }, [intent, args, outputText, running, full]);
 
-  const hasBody = Boolean(outputText) || running || intent === "terminal" || intent === "diff";
+  const hasBody =
+    Boolean(outputText) || running || intent === "terminal" || intent === "diff" || intent === "todo";
 
   return (
     <div className={`tc tc-${intent}${failed ? " tc-fail" : ""}`}>

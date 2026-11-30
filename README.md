@@ -131,6 +131,7 @@ tests/
   test_api.py        端点、事件、续传、产物、分组、参数与记忆、权限与审批、搜索、SSRF
   test_subagent.py   子智能体：工具集边界（只读/防递归）、开关联动、快照发射
   test_history.py    编辑/重新生成：锚点定位、日志截断、内核投影重建、连续操作
+  test_p0.py         P0 批次：todo 校验、glob、后台任务生命周期、上传与重名去重
   fixtures/          mcp_demo_server.py：MCP 端到端与演示用的示例服务器
 Dockerfile / docker-compose.yml
 workspace/          默认工作区（分组目录建在它下面）
@@ -182,19 +183,20 @@ workspace/          默认工作区（分组目录建在它下面）
 
 ## 当前能力边界
 
-已落地：11 个工具 + 意图化工具卡、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
+已落地：16 个工具 + 意图化工具卡（含 todo_write 任务清单、files_glob、后台任务三件套 job_list/output/kill、shell_run 后台参数）、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
 产物双源、三层记忆与全参数上下文配置、权限三档 + 审批 + 审计、命令执行与拒绝列表、
 联网搜索（带来源）与安全抓取、全局搜索、定时任务、MCP 客户端（stdio/HTTP + 审批）、
-子智能体（task 工具 + 实时面板）、富文本渲染与文件预览、消息复制/编辑/重新生成、
+子智能体（task 工具 + 实时面板）、富文本渲染与文件预览、消息复制/编辑/重新生成、消息排队（busy 时提交自动补发）、文件上传（composer 回形针 → @路径引用）、
 全屏设置、桌面端、单镜像部署。
 
-尚未落地（按优先级）：终端 PTY（WebSocket）、消息级操作中的"排队"、
-向量索引（当前文件搜索是实时扫描，工作区很大时需要索引）。
+尚未落地（按优先级，均有 dsh/ZCode 源码级参照）：检查点/回滚（截断机制已具备，差工作区文件快照）、
+Skills（SKILL.md 三作用域发现 + 按需加载）、Plan 模式、Hooks、多模态图片输入（依赖视觉模型）、
+终端 PTY（WebSocket）、向量索引（当前文件搜索是实时扫描，工作区很大时需要索引）。
 
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 41 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 51 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 
