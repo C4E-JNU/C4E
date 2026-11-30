@@ -161,6 +161,39 @@ def files_read(path: str, offset: int = 0, limit: int = 200) -> str:
 
 
 @tool
+def read_image(path: str) -> str:
+    """读取工作目录内的图片文件（PNG/JPEG/WebP/GIF/BMP）：返回格式、尺寸和 OCR 识别的文字。
+
+    用户特化（2026-12-01）：主流 dsh 的图片走 composer 附件直发模型；用户要求
+    "所有文件统一进工作区以 @形式存在，图片处理是工具直接读取和 OCR"——所以
+    Agent 看图走本工具。OpenAI-compatible API 的工具结果只收纯文本，这里用
+    RapidOCR（延迟加载）提取画面文字；图片里没有文字时如实说明，不编造画面内容。
+    """
+    try:
+        target = _resolve(path)
+        if not target.is_file():
+            return f"读取失败：{path} 不是文件"
+        from app import media as _media  # 延迟导入，避免循环依赖
+
+        data = target.read_bytes()
+        sniffed = _media.sniff(data[:32])
+        if not sniffed:
+            return f"读取失败：{path} 不是图片（magic bytes 不匹配 PNG/JPEG/WebP/GIF/BMP）"
+        media_type, _ = sniffed
+        w, h = _media.dimensions(data, media_type)
+        from app import ocr as _ocr
+
+        text, ok = _ocr.image_to_text(data)
+        head = f"图片 {path}（{media_type}，{w}x{h}，{len(data)} 字节）"
+        if ok:
+            body = text.strip() or "（OCR 没有识别到文字）"
+            return f"{head}\nOCR 文字内容：\n{body}"
+        return f"{head}\nOCR 不可用（{text}）。画面内容无法转文字，请让用户描述或改用支持视觉的入口。"
+    except Exception as exc:
+        return f"读取失败：{exc}"
+
+
+@tool
 def files_list(path: str = ".") -> str:
     """列出工作目录内某个子目录的文件和文件夹。path 为相对路径，默认工作根。"""
     try:
@@ -494,7 +527,7 @@ def present_file(path: str, title: str = "") -> str:
 
 
 TOOLS = [
-    calculator, files_read, files_list, files_glob, files_write, files_edit,
+    calculator, files_read, read_image, files_list, files_glob, files_write, files_edit,
     search_grep, shell_run, code_run_python,
     job_list, job_output, job_kill,
     todo_write,
@@ -506,6 +539,7 @@ TOOLS = [
 TOOL_SPEC: dict[str, dict[str, str]] = {
     "calculator": {"label": "计算", "intent": "generic", "hint": "算式"},
     "files_read": {"label": "读取文件", "intent": "read", "hint": "路径与行范围"},
+    "read_image": {"label": "读取图片", "intent": "read", "hint": "图片路径"},
     "files_list": {"label": "列出文件", "intent": "read", "hint": "目录"},
     "files_glob": {"label": "按模式找文件", "intent": "search", "hint": "通配模式"},
     "files_write": {"label": "写入文件", "intent": "diff", "hint": "路径与内容"},

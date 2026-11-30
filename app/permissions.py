@@ -65,6 +65,7 @@ PRESETS: list[dict[str, str]] = [
 RISK: dict[str, int] = {
     "calculator": 0,
     "files_read": 0,
+    "read_image": 0,
     "files_list": 0,
     "files_glob": 0,
     "todo_write": 0,

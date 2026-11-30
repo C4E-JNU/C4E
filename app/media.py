@@ -150,20 +150,29 @@ def save_image(workspace_root: Path, data: bytes, name: str = "image.png",
 
 
 def resolve_image(workspace_root: Path, ref: dict | ImageRef) -> bytes | None:
-    """从工作区读回图片字节；路径必须在 .c4e/images 内（防目录逃逸）。"""
+    """从工作区读回图片字节，返回 None 表示不可用。
+
+    路径边界 = 工作区根（防目录逃逸），且内容必须真的过 magic bytes 嗅探——
+    防止用图片引用偷读任意文件。@路径提及的图片是工作区普通文件（用户特化
+    2026-12-01，2026-11-30 的旧语义只放行 .c4e/images/，会把 @提及判成
+    "图片不存在"）；.c4e/images/<sha>.png 也是工作区相对路径，天然兼容。
+    """
     path = ref.get("path") if isinstance(ref, dict) else ref.path
     if not path:
         return None
-    base = (Path(workspace_root) / ".c4e" / "images").resolve()
-    target = (Path(workspace_root) / str(path)).resolve()
+    root = Path(workspace_root).resolve()
+    target = (root / str(path)).resolve()
     try:
-        target.relative_to(base)
+        target.relative_to(root)
     except ValueError:
         return None
     try:
-        return target.read_bytes() if target.is_file() else None
+        if not target.is_file() or target.stat().st_size > MAX_IMAGE_BYTES:
+            return None
+        data = target.read_bytes()
     except OSError:
         return None
+    return data if sniff(data[:32]) else None
 
 
 def to_data_url(data: bytes, media: str) -> str:

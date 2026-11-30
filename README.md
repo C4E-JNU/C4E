@@ -207,25 +207,29 @@ workspace/          默认工作区（分组目录建在它下面）
     声明一变就失效。PreToolUse 在权限守卫里合并（只收紧不放宽，`updatedInput` 只接受原键
     子集），SessionStart/UserPromptSubmit 的 additionalContext 注入本轮系统提示，审计事件
     `hook/invoked`/`hook/result` log-only 不进 UI。设置页「Hooks 钩子」逐条审阅信任。
-21. **多模态图片输入 = 三段式中立引用**（`app/media.py`）：对照 dsh attachment 与 ZCode
-    attachments 的共性——magic bytes 嗅探 MIME（不信 File.type）、落盘到 `.c4e/images/`
-    按 sha256 去重（不进快照、不污染产物）、每条最多 8 张 / 单张 20MiB。前端用 AI SDK v7
-    的自定义 data part（`data-image`，同 `data-subagent`）传**工作区引用而不是 base64**；
-    `app/agent.py` 的 `_image_part_to_block` 是唯一 adapter，读盘转 OpenAI-compatible
-    `image_url` data URL，不让 provider wire 散到组件里。图片作为 `part/image` 事件落日志，
-    刷新后能从引用派生出缩略图。
+21. **多模态图片输入 = 工作区文件 + @路径（用户特化，2026-12-01 再次收敛）**（`app/media.py`）：
+    主流 dsh 的图片走 composer 附件入口（上传收据 → image part 进消息，`commands.ts` 还带
+    inputModalities 准入）；**用户明确要求去掉独立图片附件通道**："所有文件都是进入工作区
+    以艾特形式存在。只是图片处理工具，是直接读取和 OCR。"据此实现：
 
-    **能力判断是用户特化，不是主流**（2026-11-30 用户明确指示）：主流 dsh/ZCode 用模型
-    能力元数据白名单（默认纯文本），且明令禁止从 modelId 猜能力；用户指出"大部分模型都是
-    多模态，不需要特地代码分析，通常默认多模态，次选 OCR"——实测证实：`deepseek-chat`
-    在去掉名字猜测、默认直发图片后**确实能描述图片内容**。所以这里不猜模型名、默认多模态，
-    只有 provider 明确报"不支持图片"时才走 `app/ocr.py` 的 OCR 降级重试（RapidOCR，
-    纯 Python + ONNX 延迟加载）。两家主流都没有 OCR 兜底、也禁止失败后重试，这一条是明确
-    偏离主流的特化，面试要讲清楚。可选模型含 `deepseek-v4.1-flash`（多模态）。
+    - 图片和普通文件一样落工作区（粘贴/上传 → magic bytes 验类型 → `.c4e/images/` 按
+      sha256 去重），前端只把 `@路径` 插进输入框——**没有图片按钮、没有附件缩略图**；
+    - 消息文本里的 `@路径` 指向图片时（`api/main.py` 的 `_extract_image_mentions`，含
+      带空格文件名的贪心匹配），服务端按"默认多模态"把图片转 `image_url` 直发模型，
+      `part/image` 事件落日志、刷新后派生缩略图；
+    - Agent 主动看图走 `read_image` 工具：读取图片 + OCR 提取画面文字（OpenAI-compatible
+      的工具结果只收纯文本，所以工具内是 OCR）。
+
+    **两处都是明确偏离主流的特化，面试要讲清楚**。能力判断同样是特化（2026-11-30 用户
+    指示）：主流用模型能力元数据白名单且禁止从 modelId 猜能力；用户指出"大部分模型都是
+    多模态，通常默认多模态，次选 OCR"——实测证实 `deepseek-chat` 默认直发图片确实能描述
+    内容，所以不猜模型名、默认多模态，只有 provider 明确报"不支持图片"时才走 `app/ocr.py`
+    的 OCR 降级重试（RapidOCR，纯 Python + ONNX 延迟加载）。可选模型含
+    `deepseek-v4.1-flash`（多模态）。
 
 ## 当前能力边界
 
-已落地：20 个工具 + 意图化工具卡（含 todo_write 任务清单、files_glob、后台任务三件套 job_list/output/kill、shell_run 后台参数）、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
+已落地：21 个工具 + 意图化工具卡（含 todo_write 任务清单、files_glob、read_image 图片 OCR、后台任务三件套 job_list/output/kill、shell_run 后台参数）、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
 产物双源、三层记忆与全参数上下文配置、权限三档 + 审批 + 审计、命令执行与拒绝列表、
 联网搜索（带来源）与安全抓取、全局搜索、定时任务、MCP 客户端（stdio/HTTP + 审批）、
 子智能体（task 工具 + 实时面板）、富文本渲染与文件预览、消息复制/编辑/重新生成、消息排队（busy 时提交自动补发）、文件上传（composer 回形针 → @路径引用）、
@@ -242,7 +246,7 @@ Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 81 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 85 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 

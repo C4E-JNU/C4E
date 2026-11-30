@@ -69,6 +69,13 @@ def test_save_and_resolve(monkeypatch, tmp_path):
     assert media.resolve_image(tmp_path / "ws", ref) == data
     # 目录逃逸防护
     assert media.resolve_image(tmp_path / "ws", {"path": "../secret.txt"}) is None
+    # @路径提及的图片是工作区普通文件（用户特化 2026-12-01），也要能读回
+    (tmp_path / "ws" / "data").mkdir(exist_ok=True)
+    (tmp_path / "ws" / "data" / "shot.png").write_bytes(data)
+    assert media.resolve_image(tmp_path / "ws", {"path": "data/shot.png"}) == data
+    # 工作区内的非图片文件不能借图片引用偷读
+    (tmp_path / "ws" / "data" / "secret.txt").write_text("s", encoding="utf-8")
+    assert media.resolve_image(tmp_path / "ws", {"path": "data/secret.txt"}) is None
 
 
 def test_data_url_roundtrip():
@@ -213,42 +220,73 @@ def test_ocr_real_recognizes_text(monkeypatch, tmp_path):
     assert "HELLO" in text.upper()
 
 
-# ---------------- OCR 降级（用户特化） ----------------
+# ---------------- @路径 图片提及（用户特化主要入口） ----------------
 
-def test_ocr_error_detection_is_narrow():
-    from app import ocr
-    assert ocr.is_image_unsupported(Exception("image_url is not supported"))
-    assert ocr.is_image_unsupported(Exception("Model does not support image input"))
-    assert ocr.is_image_unsupported(Exception("UNSUPPORTED_CONTENT: image"))
-    # 其他错误不能误判成能力问题
-    assert not ocr.is_image_unsupported(Exception("connection timeout"))
-    assert not ocr.is_image_unsupported(Exception("insufficient quota"))
-    assert not ocr.is_image_unsupported(Exception("content policy violation"))
+def test_extract_image_mentions_from_at_path(monkeypatch, tmp_path):
+    """@路径 指向图片 → 提取为图片引用；指向文本文件 → 不提取。"""
+    _setup(monkeypatch, tmp_path)
+    from api.main import _extract_image_mentions
+
+    ws = tmp_path / "ws"
+    (ws / "data").mkdir(parents=True, exist_ok=True)
+    (ws / "data" / "chart.png").write_bytes(_png(10, 8))
+    (ws / "data" / "notes.md").write_text("# 笔记", encoding="utf-8")
+
+    hits = _extract_image_mentions("看下 @data/chart.png 这张图", str(ws))
+    assert len(hits) == 1
+    assert hits[0]["image"] == "data/chart.png"
+    assert hits[0]["mediaType"] == "image/png"
+    assert hits[0]["width"] == 10 and hits[0]["height"] == 8
+
+    # 文本文件不是图片
+    assert _extract_image_mentions("读 @data/notes.md", str(ws)) == []
+    # 不存在的路径不提取
+    assert _extract_image_mentions("看 @data/ghost.png", str(ws)) == []
+    # 无 @ 不提取
+    assert _extract_image_mentions("普通文本", str(ws)) == []
 
 
-def test_ocr_available_and_fallback_text():
-    from app import ocr
-    assert ocr.available() is True  # rapidocr-onnxruntime 已装
-    ok_text = ocr.build_fallback_text("chart.png", "第一章\n销售额 100", True)
-    assert "OCR" in ok_text and "销售额 100" in ok_text
-    no_text = ocr.build_fallback_text("pure.png", "", True)
-    assert "未识别出文字" in no_text
-    failed = ocr.build_fallback_text("x.png", "", False)
-    assert "image omitted" in failed
+def test_extract_image_mentions_with_spaces(monkeypatch, tmp_path):
+    """带空格的文件名（上传去重生成的 "名字 (1).png"）也能命中。"""
+    _setup(monkeypatch, tmp_path)
+    from api.main import _extract_image_mentions
+
+    ws = tmp_path / "ws"
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "报告 (1).png").write_bytes(_png())
+    hits = _extract_image_mentions("看 @报告 (1).png 谢谢", str(ws))
+    assert len(hits) == 1
+    assert hits[0]["image"] == "报告 (1).png"
 
 
-def test_ocr_real_recognizes_text(monkeypatch, tmp_path):
-    """真实 OCR：渲染一张带字的图，识别出的文字非空。用 Pillow 若可用，否则跳过。"""
-    from app import ocr
-    import importlib.util
-    if not importlib.util.find_spec("PIL"):
-        pytest.skip("Pillow 未安装，跳过真实 OCR 测试")
-    from PIL import Image, ImageDraw
-    img = Image.new("RGB", (240, 60), "white")
-    draw = ImageDraw.Draw(img)
-    draw.text((10, 20), "HELLO OCR", fill="black")
-    buf = __import__("io").BytesIO()
-    img.save(buf, format="PNG")
-    text, ok = ocr.image_to_text(buf.getvalue())
-    assert ok is True
-    assert "HELLO" in text.upper()
+def test_extract_image_mentions_blocks_escape(monkeypatch, tmp_path):
+    """@../ 越界路径必须被 resolve_in 拒绝，不能读工作区外的图。"""
+    _setup(monkeypatch, tmp_path)
+    from api.main import _extract_image_mentions
+
+    ws = tmp_path / "ws"
+    ws.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(_png())
+    assert _extract_image_mentions("看 @../outside.png", str(ws)) == []
+
+
+# ---------------- read_image 工具（用户特化） ----------------
+
+def test_read_image_tool(monkeypatch, tmp_path):
+    _setup(monkeypatch, tmp_path)
+    from app import paths, tools
+
+    # 工具的 _workspace 走 ContextVar（paths.set_cwd），不能用 os.chdir（会污染其他测试）
+    token = paths.set_cwd(str(tmp_path / "ws"))
+    try:
+        (tmp_path / "ws" / "shot.png").write_bytes(_png(6, 4))
+        out = tools.read_image.invoke({"path": "shot.png"})
+        assert "shot.png" in out and "image/png" in out and "6x4" in out
+
+        # 非图片拒绝
+        (tmp_path / "ws" / "t.txt").write_text("hi", encoding="utf-8")
+        assert "不是图片" in tools.read_image.invoke({"path": "t.txt"})
+        assert "不是文件" in tools.read_image.invoke({"path": "ghost.png"})
+    finally:
+        paths.reset_cwd(token)

@@ -35,6 +35,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import string
 import subprocess
 import sys
@@ -761,8 +762,9 @@ async def chat(request: Request):
     # 会话 42690063 两轮同文）。编辑/重新生成的语义也要求取末尾——
     # 客户端（ai@7）已经把截断点之后的消息删掉，末尾正是本轮那条。
     user_text = _last_user_text(messages)
-    # 本轮图片附件：前端 sendMessage 的 parts 里带 {type:'image', image:'<工作区引用>'}。
-    # 只取最后一条 user 消息（编辑/重新生成的锚点与文本同源）；只落引用不落字节。
+    # 本轮图片引用：前端已不开独立图片附件通道（用户特化 2026-12-01），
+    # 图片入口是 ① 旧客户端仍可能发的 data-image part（兼容保留）＋
+    # ② 文本里的 @路径 指向图片文件（_extract_image_mentions，主要入口）。
     image_parts: list[dict] = []
     if messages and isinstance(messages[-1], dict) and messages[-1].get("role") == "user":
         for p in messages[-1].get("parts") or []:
@@ -785,6 +787,11 @@ async def chat(request: Request):
             group_id=group["id"],
             session_id=session_id,
         )
+
+    # @路径 → 图片引用（用户特化的主要图片入口）。workspace 就位后才能解析。
+    for p in _extract_image_mentions(user_text, group["path"]):
+        if not any((x.get("image") or "") == p["image"] for x in image_parts):
+            image_parts.append(p)
 
     # ---- 编辑 / 重新生成（AI SDK 主流协议：trigger + messageId）----
     # 客户端（ai@7 sendMessage/regenerate 语义）已经把 messageId 之后的
@@ -867,7 +874,8 @@ async def chat(request: Request):
         # 用户看到的是"没反应"。有实质内容（文本增量/工具调用/子代理帧）才算数。
         saw_content = False
         try:
-            async for sse_frame in _async_frames(agent, messages, session_id, group, box, hook_text):
+            async for sse_frame in _async_frames(agent, messages, session_id, group, box,
+                                                  hook_text, image_parts=image_parts):
                 if '"tool-input-available"' in sse_frame:
                     USAGE["tool_calls"] += 1
                 if any(
@@ -936,6 +944,7 @@ async def chat(request: Request):
 async def _async_frames(
     agent, messages: list[dict], session_id: str, group: dict[str, Any], box: dict[str, Any],
     hook_text: str = "",
+    image_parts: list[dict] | None = None,
 ):
     """把同步的 LangGraph 流包成异步生成器，避免在事件循环里阻塞。
 
@@ -978,8 +987,17 @@ async def _async_frames(
 
             只传本轮新消息：历史由 checkpointer 按 thread_id 自动恢复，
             全量重传会导致消息重复——这是多轮 Agent 最常见的坑。
+            图片引用（data-image part + @路径提取，用户特化）合并进本轮
+            消息的 parts，由 to_langchain_messages 统一转 provider 块。
             """
-            raw = stream_events(agent, messages[-1:], session_id,
+            turn_messages = messages[-1:]
+            if image_parts:
+                last = dict(turn_messages[0]) if turn_messages else {"role": "user", "parts": []}
+                last["parts"] = list(last.get("parts") or []) + [
+                    {"type": "data-image", "data": p} for p in image_parts
+                ]
+                turn_messages = [last]
+            raw = stream_events(agent, turn_messages, session_id,
                                 workspace=workspace, image_as_text=image_as_text)
             saw = False
             for frame in translate(raw):
@@ -994,12 +1012,8 @@ async def _async_frames(
             # 用户特化（2026-11-30）：默认多模态，provider 明确拒绝图片时才 OCR
             # 降级重试。主流 dsh/ZCode 都禁止失败后重试（请求前就按能力投影），
             # 这里按用户指示偏离主流，注释留痕便于面试讲清楚。
-            last = messages[-1] if messages and isinstance(messages[-1], dict) else {}
-            image_data = [
-                p.get("data") for p in (last.get("parts") or [])
-                if isinstance(p, dict) and p.get("type") == "data-image"
-                and isinstance(p.get("data"), dict)
-            ]
+            # 图片来源 = data-image part（旧客户端兼容）+ @路径提取（新主入口）。
+            image_data = [p for p in (image_parts or []) if isinstance(p, dict)]
             if image_data and ocr.is_image_unsupported(exc):
                 fallback: dict[str, str] = {}
                 for pd in image_data:
@@ -1068,6 +1082,68 @@ def _last_user_message_id(messages: list[dict]) -> str:
         if m.get("role") == "user" and m.get("id"):
             return str(m["id"])
     return ""
+
+
+def _extract_image_mentions(text: str, workspace: str) -> list[dict]:
+    """从用户文本里解析 @路径，把指向图片文件的引用挑出来。
+
+    用户特化（2026-12-01）：主流 dsh 的图片走 composer 附件（image part +
+    inputModalities 准入）；用户明确要求"所有文件统一进工作区以 @形式存在，
+    图片处理是工具直接读取和 OCR"——所以图片没有独立附件通道，@提及就是
+    唯一入口。@引用是普通文件路径的（比如 .md），不在这里处理，模型照常
+    用 files_read 读文本。
+
+    路径可能带空格（上传去重生成的 "名字 (1).png"、中文目录），纯
+    "直到空白"的切分会截断——所以对每个 @ 起点做多候选贪心：先取到空白，
+    再逐个吞掉后续词试拼，命中真实图片文件即停。
+    """
+    if "@" not in text:
+        return []
+    base = Path(workspace)
+    out: list[dict] = []
+    seen: set[str] = set()
+    for m in re.finditer(r"@([^\s@]+)", text):
+        raw = m.group(1)
+        # 贪心扩展：@data/报告 (1).png 这类带空格路径，尝试吞后续 token
+        tail_pos = m.end()
+        candidates = [raw]
+        rest = text[tail_pos:].lstrip().split(" ")
+        acc = raw
+        for tok in rest[:3]:
+            if not tok:
+                break
+            acc = f"{acc} {tok}"
+            candidates.append(acc)
+        hit: tuple[Path, tuple[str, str]] | None = None
+        for cand in candidates:
+            try:
+                p = paths.resolve_in(base, cand)
+            except Exception:
+                continue
+            if not p.is_file():
+                continue
+            sniffed = media.sniff(p.read_bytes()[:32])
+            if not sniffed:
+                continue  # 不是图片：普通文件，交给 files_read
+            hit = (p, sniffed)
+            break
+        if not hit:
+            continue
+        p, (media_type, _ext) = hit
+        rel = p.relative_to(base).as_posix()
+        if rel in seen:
+            continue
+        seen.add(rel)
+        data = p.read_bytes()
+        w, h = media.dimensions(data, media_type)
+        out.append({
+            "image": rel,
+            "mediaType": media_type,
+            "name": p.name,
+            "width": w,
+            "height": h,
+        })
+    return out
 
 
 # ---------------- 静态前端（可选） ----------------

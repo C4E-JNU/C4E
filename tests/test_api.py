@@ -16,12 +16,12 @@ def test_health_and_status():
     assert st["model"] == "deepseek:deepseek-chat"
     # 11 个原有内置工具 + task（子智能体）+ P0 批次 5 个
     # （files_glob / todo_write / job_list / job_output / job_kill）+ P1 批次 3 个
-    # （load_skill / enter_plan_mode / exit_plan_mode）= 20；
+    # （load_skill / enter_plan_mode / exit_plan_mode）+ read_image = 21；
     # MCP 工具在测试进程里通常没配，不计数
     names = set(st["tools"])
-    assert len(st["tools"]) == 20 and "task" in names
+    assert len(st["tools"]) == 21 and "task" in names
     assert {"files_glob", "todo_write", "job_list", "job_output", "job_kill"} <= names
-    assert {"load_skill", "enter_plan_mode", "exit_plan_mode"} <= names
+    assert {"load_skill", "enter_plan_mode", "exit_plan_mode", "read_image"} <= names
     assert "ready" in st  # 取代旧的 offline：现在只报告 key 是否就绪
     # 数据自洽：任何"分组存在但 workspace 对不上"的会话都是 bug
     assert st["integrity"] == []

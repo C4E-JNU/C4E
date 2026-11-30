@@ -510,8 +510,6 @@ function Composer({
   onPerm,
   root,
   onModelPicked,
-  images,
-  onImagesChange,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -524,12 +522,9 @@ function Composer({
   onPerm: (mode: PermissionPreset["mode"], approval: PermissionPreset["approval"]) => void;
   root?: string;
   onModelPicked: (v: string) => void;
-  images: ImageAttachment[];
-  onImagesChange: (next: ImageAttachment[]) => void;
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const imageRef = useRef<HTMLInputElement>(null);
   /** 上传中：按钮转圈禁用，防止重复提交 */
   const [uploading, setUploading] = useState(false);
 
@@ -540,7 +535,9 @@ function Composer({
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   }, [value]);
 
-  /** 上传到工作区后把 @path 追加到输入框末尾（对照 dsh file-upload → @file 提及） */
+  /** 上传到工作区后把 @path 追加到输入框末尾（对照 dsh file-upload → @file 提及）。
+   *  图片也走这里：所有文件统一"进工作区 + @引用"，没有独立的图片附件通道
+   *  （用户特化 2026-12-01，主流 dsh 有 composer 图片附件，用户明确不要）。 */
   async function uploadFiles(files: FileList | null) {
     if (!files?.length) return;
     setUploading(true);
@@ -548,7 +545,11 @@ function Composer({
       for (const f of Array.from(files)) {
         const fd = new FormData();
         fd.append("file", f);
-        const r = await fetch(API_URL.filesUpload(root), { method: "POST", body: fd });
+        // 图片用 /upload-image（magic bytes 验类型 + sha 去重落 .c4e/images），
+        // 其它文件用 /upload（落工作区根）；两者返回的都是工作区引用，统一 @ 提及。
+        const isImage = f.type.startsWith("image/");
+        const r = await fetch(isImage ? API_URL.filesUploadImage(root) : API_URL.filesUpload(root),
+          { method: "POST", body: fd });
         const d = (await r.json()) as { path?: string; error?: string };
         if (d.path) {
           const token = `@${d.path} `;
@@ -564,37 +565,6 @@ function Composer({
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = "";
-    }
-  }
-
-  /** 图片附件：落盘拿引用，不把 base64 塞进消息（主流三段式的第一段）。 */
-  async function uploadImages(files: FileList | File[] | null) {
-    const picked = Array.from(files ?? []).filter((f) => f.type.startsWith("image/"));
-    if (!picked.length) return;
-    const room = 8 - images.length;
-    if (room <= 0) { window.alert("一条消息最多 8 张图片"); return; }
-    setUploading(true);
-    try {
-      const added: ImageAttachment[] = [];
-      for (const f of picked.slice(0, room)) {
-        const fd = new FormData();
-        fd.append("file", f);
-        const r = await fetch(API_URL.filesUploadImage(root), { method: "POST", body: fd });
-        // 后端 /upload-image 返回的是 path 字段（api/files.py），这里必须取 path——
-        // 之前取 d.image 导致 image: undefined，图片既不显示也发不出去。
-        const d = (await r.json()) as ImageAttachment["data"] & { error?: string; path?: string };
-        if (d.error) { window.alert(d.error); continue; }
-        added.push({ type: "data-image", data: {
-          image: d.path || "", mediaType: d.mediaType,
-          name: d.name, width: d.width, height: d.height,
-        } });
-      }
-      if (added.length) onImagesChange([...images, ...added]);
-    } catch {
-      window.alert("图片上传失败：请检查后端服务");
-    } finally {
-      setUploading(false);
-      if (imageRef.current) imageRef.current.value = "";
     }
   }
 
@@ -619,26 +589,6 @@ function Composer({
   return (
     <div className="composer">
       <div className="composer-box">
-        {images.length > 0 && (
-          <div className="composer-images">
-            {images.map((im, i) => (
-              <div className="composer-image" key={`${im.data.image}-${i}`}>
-                <img
-                  src={API_URL.raw(im.data.image, root)}
-                  alt={im.data.name}
-                  title={im.data.name}
-                  onClick={() => window.open(API_URL.raw(im.data.image, root), "_blank")}
-                />
-                <button
-                  type="button"
-                  className="composer-image-x"
-                  title="移除这张图片"
-                  onClick={() => onImagesChange(images.filter((_, j) => j !== i))}
-                >×</button>
-              </div>
-            ))}
-          </div>
-        )}
         <textarea
           ref={ref}
           className="composer-input"
@@ -646,8 +596,9 @@ function Composer({
           rows={compact ? 1 : 2}
           onChange={(e) => onChange(e.target.value)}
           onPaste={(e) => {
-            const files = Array.from(e.clipboardData.files).filter((f) => f.type.startsWith("image/"));
-            if (files.length) { e.preventDefault(); void uploadImages(files); }
+            // 粘贴图片 = 上传一个文件：落工作区 + @引用，不开独立图片附件通道
+            const files = e.clipboardData.files;
+            if (files.length) { e.preventDefault(); void uploadFiles(files); }
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -673,23 +624,6 @@ function Composer({
             multiple
             hidden
             onChange={(e) => void uploadFiles(e.target.files)}
-          />
-          <button
-            type="button"
-            className="icon-btn"
-            title="添加图片：PNG / JPEG / GIF / WebP，最多 8 张"
-            onClick={() => imageRef.current?.click()}
-            disabled={uploading || images.length >= 8}
-          >
-            <Icon name="image" size={16} />
-          </button>
-          <input
-            ref={imageRef}
-            type="file"
-            accept="image/png,image/jpeg,image/gif,image/webp"
-            multiple
-            hidden
-            onChange={(e) => void uploadImages(e.target.files)}
           />
           <FileMention root={root} onPick={insertMention} />
           <PermissionPicker value={perm} onChange={onPerm} />
@@ -767,9 +701,7 @@ export default function ChatView({
     lostCount: number;
   } | null>(null);
   /** 消息队列：busy 时提交的话先排在这里，turn 结束自动补发 */
-  const [queue, setQueue] = useState<{ id: string; text: string; images: ImageAttachment[] }[]>([]);
-  /** 待发送的图片附件（中立引用，base64 不进消息状态） */
-  const [images, setImages] = useState<ImageAttachment[]>([]);
+  const [queue, setQueue] = useState<{ id: string; text: string }[]>([]);
 
   const copyText = useCallback(async (t: string) => {
     try {
@@ -793,10 +725,7 @@ export default function ChatView({
     const next = queue[0];
     setQueue((q) => (q[0]?.id === next.id ? q.slice(1) : q));
     onFirstMessage?.(next.text || "[图片]");
-    sendMessage({ parts: [
-      ...(next.text ? [{ type: "text" as const, text: next.text }] : []),
-      ...next.images,
-    ] });
+    sendMessage({ text: next.text });
     // 故意只依赖 busy：queue 的变化不应触发补发，只有"一轮结束"才发
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy]);
@@ -941,28 +870,22 @@ export default function ChatView({
 
   function send(text?: string) {
     const t = (text ?? input).trim();
-    const parts: ImageAttachment[] = [...images];
-    if (!t && !parts.length) return;
+    if (!t) return;
     if (busy) {
       // 排队语义（主流：dsh steering-history / ZCode queue.tsx / ChatGPT）：
       // 生成中再提交的消息先进队列，这一轮跑完自动按顺序发出，不打断当前回复。
       setQueue((q) => [...q, {
         id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-        text: t, images: parts,
+        text: t,
       }]);
       if (!text) setInput("");
-      setImages([]);
       return;
     }
-    onFirstMessage?.(t || "[图片]");
-    // AI SDK v7 的 sendMessage 接受 parts 数组：文本 + 中立 image part 一起发。
-    // 服务端把 image part 落成事件并转 adapter，不让 base64 进事件日志。
-    sendMessage({ parts: [
-      ...(t ? [{ type: "text" as const, text: t }] : []),
-      ...parts,
-    ] });
+    onFirstMessage?.(t);
+    // 图片不开独立附件通道（用户特化）：@工作区路径 写进文本，服务端识别
+    // 图片引用后按"默认多模态"直发模型，provider 拒绝才 OCR 降级。
+    sendMessage({ text: t });
     if (!text) setInput("");
-    setImages([]);
   }
 
   if (empty) {
@@ -985,8 +908,6 @@ export default function ChatView({
             onPerm={changePermission}
             root={fileRoot}
             onModelPicked={setModelNow}
-            images={images}
-            onImagesChange={setImages}
           />
           <div className="chips">
             {CHIPS.map((c) => (
@@ -1157,8 +1078,6 @@ export default function ChatView({
         onPerm={changePermission}
         root={fileRoot}
         onModelPicked={setModelNow}
-        images={images}
-        onImagesChange={setImages}
       />
     </>
   );
