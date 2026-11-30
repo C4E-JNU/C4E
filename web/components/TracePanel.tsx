@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { API_URL } from "./api";
 import type { FileNode } from "./types";
+import { Icon } from "./icons";
 
 type Props = {
   onOpenFile: (path: string) => void;
@@ -48,6 +49,21 @@ function metaOf(name: string) {
   const ext = name.split(".").pop()?.toLowerCase() || "";
   return EXT_META[ext] || { label: ext ? ext.slice(0, 3).toUpperCase() : "·", color: "#8a8a8a" };
 }
+
+const FOLDER_ICON = (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7}
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+  </svg>
+);
+
+const SEARCH_ICON = (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8}
+    strokeLinecap="round" aria-hidden>
+    <circle cx="11" cy="11" r="7" />
+    <path d="M21 21l-4.3-4.3" />
+  </svg>
+);
 
 function sizeLabel(n: number): string {
   if (!n) return "";
@@ -160,10 +176,12 @@ export default function TracePanel({ onOpenFile, sessionId, root, refreshKey }: 
             title={n.path}
           >
             <span className="t-arrow">
-              {n.type === "dir" ? (open.has(n.path) ? "▾" : "▸") : ""}
+              {n.type === "dir" && (
+                <Icon name="chevronRight" size={11} className={open.has(n.path) ? "rot-90" : undefined} />
+              )}
             </span>
             {n.type === "dir" ? (
-              <span className="file-ico" style={{ background: "var(--color-file-node)", color: "var(--color-file-node-foreground)" }}>▸</span>
+              <span className="file-ico ico-dir">{FOLDER_ICON}</span>
             ) : (
               <span className="file-ico" style={{ background: `${m.color}22`, color: m.color }}>{m.label}</span>
             )}
@@ -187,14 +205,14 @@ export default function TracePanel({ onOpenFile, sessionId, root, refreshKey }: 
       </div>
 
       <div className="sp-root" title={root || ""}>
-        <span className="sp-root-ico">▸</span>
+        <span className="sp-root-ico">{FOLDER_ICON}</span>
         <span className="sp-root-path">{root || "默认工作区"}</span>
       </div>
 
       <div className="sp-body">
         <div className="panel-tools">
           <div className="pt-search">
-            <span>⌕</span>
+            <span>{SEARCH_ICON}</span>
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}

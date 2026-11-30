@@ -41,9 +41,11 @@ type Props = {
   streaming?: boolean;
   theme?: "light" | "dark";
   onOpenFile?: (path: string) => void;
+  /** user：出现在气泡里，行距收紧、不抢气泡本身的排版 */
+  variant?: "assistant" | "user";
 };
 
-function MessageTextInner({ text, streaming, theme = "light", onOpenFile }: Props) {
+function MessageTextInner({ text, streaming, theme = "light", onOpenFile, variant = "assistant" }: Props) {
   const components = useMemo(
     () => ({
       a: ({ children, href, className }: ComponentProps<"a">) => {
@@ -81,7 +83,11 @@ function MessageTextInner({ text, streaming, theme = "light", onOpenFile }: Prop
 
   return (
     <Streamdown
-      className="space-y-4 text-ui-base leading-relaxed"
+      className={
+        variant === "user"
+          ? "msg-md msg-md-user space-y-2 text-ui-base leading-relaxed"
+          : "msg-md space-y-4 text-ui-base leading-relaxed"
+      }
       mode={streaming ? "streaming" : "static"}
       parseIncompleteMarkdown={streaming}
       plugins={plugins}

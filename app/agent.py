@@ -32,8 +32,9 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_deepseek import ChatDeepSeek
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from . import memory, permissions, settings_store
+from . import mcp, memory, permissions, settings_store
 from .config import settings
+from .mcp_tools import build_mcp_tools
 from .tools import TOOLS
 
 # checkpointer 必须进程级唯一：每轮重建 agent 时如果新建连接，
@@ -147,17 +148,56 @@ def checkpointer() -> SqliteSaver:
 def build_agent(cfg: dict | None = None):
     """构建编译好的 LangGraph agent。单例由 get_agent 持有。"""
     cfg = cfg or settings_store.values()
+    # 配置变了就（重新）拉起 MCP 服务器；连上之后 generation 会变，下一轮自动重建
+    if cfg.get("mcp.autoStart", True):
+        mcp.manager.ensure()
+    tools: list = [*TOOLS, *build_mcp_tools()]  # MCP 工具平铺进来，对模型就是原生工具
+    if cfg.get("agent.subagents", True):
+        from . import subagent
+        tools.append(subagent.task)
     return create_agent(
         model=_build_model(cfg),
-        tools=TOOLS,
+        tools=tools,
         middleware=_build_middleware(cfg),
+        checkpointer=checkpointer(),
+    )
+
+
+def build_subagent(cfg: dict, kind: str = "general-purpose"):
+    """编译一个子代理：同模型、受限工具集、精简中间件。
+
+    与主对话的差异（对齐 Claude Code 的 Task）：
+    - 没有 task 工具本身：子代理不能再派子代理，防递归（主流硬规则）
+    - 不带 Summarization/ContextEditing：子代理是一次性的短任务，压缩反而丢细节
+    - 权限守卫原样保留：子代理的每次工具调用一样要过审批，不能因为"看不见"
+      就绕过权限——否则权限面板对子代理就是摆设
+    - checkpointer 复用主对话那个实例：状态按 thread_id 隔离，连接不翻倍
+    """
+    from . import subagent
+    from .permissions import build_guard
+
+    @dynamic_prompt
+    def _sub_prompt(request) -> str:  # noqa: ARG001
+        spec = subagent.SUBAGENT_TYPES.get(kind) or subagent.SUBAGENT_TYPES["general-purpose"]
+        return (
+            f"{settings.system_prompt}\n\n"
+            "你是被主智能体派出的子智能体。主智能体看不到你的过程，只能看到你最后"
+            "给出的报告：把结论、依据和涉及的文件路径写清楚，不要寒暄，不要反问。"
+            f"你的能力边界：{spec['desc']}。"
+        )
+
+    return create_agent(
+        model=_build_model(cfg),
+        tools=subagent._sub_tools(kind),
+        middleware=[build_guard(), _sub_prompt],
         checkpointer=checkpointer(),
     )
 
 
 def get_agent():
     """当前参数对应的 agent；参数变了自动重建，没变直接复用。"""
-    fp = settings_store.fingerprint()
+    # MCP 工具是异步连上来的：把 generation 并进指纹，工具到位后这里会重建一次
+    fp = f"{settings_store.fingerprint()}|mcp:{mcp.manager.generation()}"
     agent = _CACHE["agent"]
     if agent is not None and _CACHE["fingerprint"] == fp:
         return agent

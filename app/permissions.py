@@ -147,7 +147,14 @@ def preset_name(session_id: str) -> str:
 # ---------------- 判定 ----------------
 
 def classify(name: str) -> int:
-    return RISK.get(name, 1)
+    if name in RISK:
+        return RISK[name]
+    if name.startswith("mcp__"):
+        # MCP 工具是"外部副作用"：默认按 2 走审批，服务器配置里可显式降级
+        from . import mcp as mcp_mod
+
+        return mcp_mod.manager.risk_of(name)
+    return 1
 
 
 def decide(

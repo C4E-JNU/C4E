@@ -19,7 +19,8 @@
 - GET    /api/fs/dirs                  本机目录浏览（新建分组时挑文件夹）
 - GET    /api/status                   运行状态（含数据自洽检查）
 - GET    /api/settings / PUT           服务端设置
-- GET    /api/files/*                  分组目录文件树 / 读取 / 产物
+- GET    /api/mcp / POST reload        MCP 服务器状态与重连
+- GET    /api/files/*                  分组目录文件树 / 读取 / 产物 / 原始字节
 - GET    /api/health                   健康检查
 
 生产级要点：
@@ -50,12 +51,12 @@ from fastapi.staticfiles import StaticFiles
 
 from app import context as ctx_util
 from app import db, events, memory, paths, present, permissions, search, snapshot, web
-from app import settings_store
+from app import mcp, settings_store, subagent
 from app.agent import get_agent, stream_events
 from app.config import settings
 from app.scheduler import execute as run_automation, next_run_ts, scheduler_loop
 from app import tools as tools_module
-from app.tools import TOOLS, describe_tools
+from app.tools import describe_tools
 from .recorder import TurnRecorder
 from .stream_protocol import translate
 from .files import router as files_router
@@ -65,14 +66,24 @@ db.init_db()
 db.clear_stale_running()
 
 
+def _mcp_boot() -> None:
+    """在后台线程里拉起 MCP 服务器：连不上只影响它自己，不拖慢启动。"""
+    try:
+        mcp.manager.ensure()
+    except Exception:  # noqa: BLE001 - 启动期任何异常都不该让服务起不来
+        pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # 传工厂而不是实例：设置页改了模型/压缩参数，调度器下一轮也要用新配置
     task = asyncio.create_task(scheduler_loop(get_agent))
+    boot = asyncio.create_task(asyncio.to_thread(_mcp_boot))
     try:
         yield
     finally:
         task.cancel()
+        boot.cancel()
 
 
 app = FastAPI(title="fastWork-v2 API", version="0.2.0", lifespan=lifespan)
@@ -101,7 +112,8 @@ def status():
         "model": f"deepseek:{values['model.name']}",
         "ready": bool(settings.deepseek_api_key),
         "storage": f"sqlite://{settings.sqlite_path}",
-        "tools": [t.name for t in TOOLS],
+        # 与 /api/tools 同源（含 task 与 MCP 工具）：两处数字对不上会被当成 bug
+        "tools": [t["name"] for t in describe_tools()],
         "toolSpecs": describe_tools(),
         "contextBudget": values["ctx.budget"],
         "runtime": values,
@@ -116,6 +128,7 @@ def status():
             "pending": len(permissions.pending()),
         },
         "web": web.describe(),
+        "mcp": mcp.manager.status(),
         # 前端是否由本进程托管：桌面端与单容器靠它为 true
         "ui": _static_ready(),
     }
@@ -504,7 +517,34 @@ async def put_settings(request: Request):
     extra = {k: v for k, v in values.items() if k not in settings_store.DEFAULTS}
     if extra:
         db.save_settings(extra)
-    return {"settings": db.load_settings(), "values": settings_store.update(values)}
+    before = settings_store.values().get("mcp.servers")
+    out = settings_store.update(values)
+    # MCP 配置变了就在后台重连：不阻塞这次保存，也让旧的会话/工具表尽快换掉
+    if out.get("mcp.servers") != before:
+        asyncio.get_running_loop().run_in_executor(None, _mcp_boot)
+    return {"settings": db.load_settings(), "values": out}
+
+
+# ---------------- MCP ----------------
+
+@app.get("/api/mcp")
+def mcp_status():
+    """服务器状态 + 配置解析错误。前端插件页据此显示"连上了几个、有几个工具"。"""
+    configs, error = mcp.parse_config(str(settings_store.values().get("mcp.servers") or ""))
+    data = mcp.manager.status()
+    data["configError"] = error
+    data["configured"] = len(configs)
+    return data
+
+
+@app.post("/api/mcp/reload")
+async def mcp_reload():
+    """手动重连。配置没变也强制重来一次——用户改了服务器那边的环境时会用到。"""
+    configs, error = mcp.parse_config(str(settings_store.values().get("mcp.servers") or ""))
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+    await asyncio.to_thread(mcp.manager.reload, configs)
+    return mcp.manager.status()
 
 
 # ---------------- 记忆（三层） ----------------
@@ -651,10 +691,13 @@ async def chat(request: Request):
         group = db.get_group(session.get("groupId") or "") or db.ensure_default_group()
     else:
         group = _pick_group(body.get("groupId"))
+        # 用调用方给的 id 建行：否则事件写在 session_id 下、列表里另有一行空任务，
+        # 表现为"这条对话在侧栏里点开是空的"（客户端自带 id 时必现）。
         session = db.create_session(
             title=user_text[:40] or "新任务",
             workspace=group["path"],
             group_id=group["id"],
+            session_id=session_id,
         )
     # 先落 turn/start：浏览器中途关掉，用户消息也不会丢
     turn = events.begin_turn(session_id, user_text)
@@ -729,6 +772,11 @@ async def _async_frames(
         block = memory.compose(session_id, group["id"])["text"]
         mtoken = memory.set_block(block)
         before = snapshot.take(workspace)
+        # 子智能体的面板帧也走这条队列：task 工具在执行期间直接把
+        # data-subagent 帧推进来，SSE 那头不需要感知"哪条帧来自哪个代理"
+        semit = subagent.set_emitter(
+            lambda frame: loop.call_soon_threadsafe(q.put_nowait, frame)
+        )
         try:
             # 只传本轮新消息：历史由 checkpointer 按 thread_id 自动恢复，
             # 全量重传会导致消息重复——这是多轮 Agent 最常见的坑。
@@ -739,6 +787,7 @@ async def _async_frames(
             err = json.dumps({"type": "error", "errorText": str(exc)}, ensure_ascii=False)
             loop.call_soon_threadsafe(q.put_nowait, f"data: {err}\n\n")
         finally:
+            subagent.reset_emitter(semit)
             box["presented"] = present.drain()
             box["changed"] = [
                 i for i in snapshot.diff(before, snapshot.take(workspace))

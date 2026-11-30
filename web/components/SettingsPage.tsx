@@ -3,41 +3,38 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_SETTINGS, loadSettings, type Settings } from "./SettingsModal";
 import { API_URL } from "./api";
-import type { ContextInfo, MemoryData, MemoryLayer, ParamSpec } from "./api";
+import type { ContextInfo, McpState, MemoryData, MemoryLayer, ParamSpec } from "./api";
 import type { GroupMeta, SessionMeta } from "./useSessions";
+import { Icon, type IconName } from "./icons";
 
 export type SettingsSection =
-  | "general" | "appearance" | "models" | "browser" | "computer" | "remote" | "shortcuts"
+  | "general" | "appearance" | "models" | "shortcuts"
   | "personalization" | "behavior" | "memory" | "context" | "permissions" | "web"
-  | "subagents" | "plugins" | "mcp" | "skills" | "commands" | "hooks"
-  | "index" | "usage";
+  | "mcp" | "usage";
 
-type Item = { id: SettingsSection; label: string; icon: string; desc: string; group: string };
+type Item = {
+  id: SettingsSection;
+  label: string;
+  icon: IconName;
+  desc: string;
+  group: string;
+};
 
 export const SETTINGS_ITEMS: Item[] = [
-  { id: "general", label: "常规", icon: "⚙", desc: "语言、数据目录、更新与通知", group: "基础设置" },
-  { id: "appearance", label: "界面", icon: "◐", desc: "主题、字号、消息展示", group: "基础设置" },
-  { id: "models", label: "模型设置", icon: "◇", desc: "模型供应商、凭据与可用模型", group: "基础设置" },
-  { id: "browser", label: "浏览器", icon: "◎", desc: "内置浏览器与数据清理", group: "基础设置" },
-  { id: "computer", label: "电脑控制", icon: "▣", desc: "桌面操作权限与能力", group: "基础设置" },
-  { id: "remote", label: "远程设备", icon: "⇄", desc: "SSH / WSL 远程工作区", group: "基础设置" },
-  { id: "shortcuts", label: "键盘快捷键", icon: "⌘", desc: "命令与按键绑定", group: "基础设置" },
+  { id: "general", label: "常规", icon: "sliders", desc: "语言、数据目录、更新与通知", group: "基础设置" },
+  { id: "appearance", label: "界面", icon: "theme", desc: "主题、字号、消息展示", group: "基础设置" },
+  { id: "models", label: "模型设置", icon: "cpu", desc: "模型供应商、凭据与可用模型", group: "基础设置" },
+  { id: "shortcuts", label: "键盘快捷键", icon: "keyboard", desc: "命令与按键绑定", group: "基础设置" },
 
-  { id: "personalization", label: "个性化", icon: "✦", desc: "助手风格与自定义指令", group: "Agent 能力" },
-  { id: "behavior", label: "行为与工具", icon: "⚒", desc: "工具策略、提问与思考展示", group: "Agent 能力" },
-  { id: "memory", label: "记忆", icon: "◈", desc: "全局 / 组内 / 单次对话三层记忆，可读可改", group: "Agent 能力" },
-  { id: "context", label: "上下文与压缩", icon: "◫", desc: "窗口预算、压缩方式、大结果落盘", group: "Agent 能力" },
-  { id: "permissions", label: "权限与沙箱", icon: "⛨", desc: "只读 / 工作区写入 / 完全访问，审批与命令拒绝列表", group: "Agent 能力" },
-  { id: "web", label: "搜索与网页", icon: "⊕", desc: "搜索提供方、来源数量、抓取边界", group: "Agent 能力" },
-  { id: "subagents", label: "子智能体", icon: "⧉", desc: "子智能体模型与工具权限", group: "Agent 能力" },
-  { id: "plugins", label: "插件", icon: "▦", desc: "已安装插件与市场源", group: "Agent 能力" },
-  { id: "mcp", label: "MCP 服务器", icon: "▤", desc: "MCP 连接与工具发现", group: "Agent 能力" },
-  { id: "skills", label: "技能", icon: "✧", desc: "项目级与用户级技能", group: "Agent 能力" },
-  { id: "commands", label: "命令", icon: "/", desc: "自定义 .md 命令", group: "Agent 能力" },
-  { id: "hooks", label: "钩子", icon: "⌁", desc: "任务生命周期钩子", group: "Agent 能力" },
+  { id: "personalization", label: "个性化", icon: "sparkle", desc: "助手风格与自定义指令", group: "Agent 能力" },
+  { id: "behavior", label: "行为与工具", icon: "wrench", desc: "工具策略、提问与思考展示", group: "Agent 能力" },
+  { id: "memory", label: "记忆", icon: "layers", desc: "全局 / 组内 / 单次对话三层记忆，可读可改", group: "Agent 能力" },
+  { id: "context", label: "上下文与压缩", icon: "frame", desc: "窗口预算、压缩方式、大结果落盘", group: "Agent 能力" },
+  { id: "permissions", label: "权限与沙箱", icon: "shield", desc: "只读 / 工作区写入 / 完全访问，审批与命令拒绝列表", group: "Agent 能力" },
+  { id: "web", label: "搜索与网页", icon: "globe", desc: "搜索提供方、来源数量、抓取边界", group: "Agent 能力" },
+  { id: "mcp", label: "插件与 MCP", icon: "link", desc: "接入外部 MCP 服务器，工具自动出现在对话里", group: "Agent 能力" },
 
-  { id: "index", label: "索引库", icon: "▥", desc: "工作区索引状态", group: "数据与统计" },
-  { id: "usage", label: "使用统计", icon: "▧", desc: "请求、工具调用与额度", group: "数据与统计" },
+  { id: "usage", label: "使用统计", icon: "chart", desc: "请求、工具调用与额度", group: "数据与统计" },
 ];
 
 type Ext = Settings & {
@@ -47,7 +44,6 @@ type Ext = Settings & {
   autoContinue: boolean;
   replyLang: string;
   memory: boolean;
-  subagents: boolean;
   permission: "full" | "ask";
 };
 
@@ -55,7 +51,7 @@ const EXT_KEY = "c4e.settings.v1";
 const DEFAULTS: Ext = {
   ...DEFAULT_SETTINGS,
   showThought: true, showTodo: true, toolSearch: true, autoContinue: false,
-  replyLang: "中文", memory: true, subagents: true,
+  replyLang: "中文", memory: true,
 };
 
 function loadExt(): Ext {
@@ -120,6 +116,53 @@ export default function SettingsPage({
   const [showPreview, setShowPreview] = useState(false);
   const [ctxInfo, setCtxInfo] = useState<ContextInfo | null>(null);
   const [testing, setTesting] = useState(false);
+
+  // MCP 服务器状态：连上几个、发现多少工具、为什么起不来
+  const [mcpState, setMcpState] = useState<McpState | null>(null);
+  const [mcpBusy, setMcpBusy] = useState(false);
+
+  const loadMcp = useCallback(async () => {
+    try {
+      const d: McpState = await fetch(API_URL.mcp, { cache: "no-store" }).then((r) => r.json());
+      setMcpState(d);
+    } catch {
+      setMcpState(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open || section !== "mcp") return;
+    void loadMcp();
+    // 起进程要几秒：轮询到没有 starting 为止，别让用户手动刷新
+    const timer = window.setInterval(() => {
+      void fetch(API_URL.mcp, { cache: "no-store" })
+        .then((r) => r.json())
+        .then((d: McpState) => {
+          setMcpState(d);
+          if (!d.servers.some((s) => s.status === "starting")) window.clearInterval(timer);
+        })
+        .catch(() => {});
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [open, section, loadMcp]);
+
+  async function reloadMcp() {
+    setMcpBusy(true);
+    try {
+      const r = await fetch(API_URL.mcpReload, { method: "POST" });
+      const d = await r.json();
+      if (!r.ok) {
+        onToast(`重连失败：${d.detail || d.error || r.status}`);
+      } else {
+        setMcpState({ ...d, configured: d.servers?.length ?? 0 });
+        onToast(`已重连：${d.ready ?? 0} 个服务器，${d.tools ?? 0} 个工具`);
+      }
+    } catch (e) {
+      onToast(`重连失败：${e}`);
+    } finally {
+      setMcpBusy(false);
+    }
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -312,14 +355,20 @@ export default function SettingsPage({
     <div className="settings-page">
       <aside className="settings-nav">
         <div className="sn-top">
-          <button className="sn-back" onClick={onClose} title="返回工作区">←</button>
+          <button className="sn-back" onClick={onClose} title="返回工作区" aria-label="返回工作区">
+            <Icon name="chevronRight" size={15} className="flip-x" />
+          </button>
           <span className="sn-title">设置</span>
         </div>
 
         <div className="sn-search">
-          <span>⌕</span>
+          <Icon name="search" size={14} />
           <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索设置" />
-          {q && <button onClick={() => setQ("")} title="清空">×</button>}
+          {q && (
+            <button onClick={() => setQ("")} title="清空" aria-label="清空">
+              <Icon name="close" size={13} />
+            </button>
+          )}
         </div>
 
         <div className="sn-scroll">
@@ -328,7 +377,7 @@ export default function SettingsPage({
               {filtered.length === 0 && <div className="sn-empty">没有匹配的设置</div>}
               {filtered.map((i) => (
                 <button key={i.id} className={`sn-item${i.id === section ? " on" : ""}`} onClick={() => { go(i.id); setQ(""); }}>
-                  <span className="sn-ico">{i.icon}</span>
+                  <span className="sn-ico"><Icon name={i.icon} size={15} /></span>
                   <span className="sn-label">{i.label}<small>{i.group}</small></span>
                 </button>
               ))}
@@ -339,7 +388,7 @@ export default function SettingsPage({
                 <div className="sn-group-title">{g}</div>
                 {groupsBy(g).map((i) => (
                   <button key={i.id} className={`sn-item${i.id === section ? " on" : ""}`} onClick={() => go(i.id)}>
-                    <span className="sn-ico">{i.icon}</span>
+                    <span className="sn-ico"><Icon name={i.icon} size={15} /></span>
                     <span className="sn-label">{i.label}</span>
                   </button>
                 ))}
@@ -354,7 +403,7 @@ export default function SettingsPage({
                 if (!it) return null;
                 return (
                   <button key={id} className="sn-item sn-recent" onClick={() => go(id)}>
-                    <span className="sn-ico">{it.icon}</span><span className="sn-label">{it.label}</span>
+                    <span className="sn-ico"><Icon name={it.icon} size={14} /></span><span className="sn-label">{it.label}</span>
                   </button>
                 );
               })}
@@ -723,119 +772,121 @@ export default function SettingsPage({
           )}
 
           {section === "behavior" && (
-            <Card title="Agent 行为">
-              <Row label="工具搜索" desc="工具多时按需检索，而不是全量注入">
-                <Toggle on={s.toolSearch} onChange={(v) => patch({ toolSearch: v })} />
-              </Row>
-              <Row label="提问后自动继续" desc="模型提问时自动选择首个选项">
-                <Toggle on={s.autoContinue} onChange={(v) => patch({ autoContinue: v })} />
-              </Row>
-              <Row label="回复语言" desc="Agent 回复使用的语言">
-                <select className="zc-select" value={s.replyLang} onChange={(e) => patch({ replyLang: e.target.value })}>
-                  <option>中文</option><option>English</option>
-                </select>
-              </Row>
-              <Row label="权限模式" desc="沙箱边界与审批策略是一组真实设置，不是本地开关">
-                <button className="zc-btn" onClick={() => go("permissions")}>
-                  打开「权限与沙箱」
-                </button>
-              </Row>
-            </Card>
-          )}
-
-          {section === "subagents" && (
-            <Card title="子智能体">
-              <Row label="启用子智能体" desc="允许主 Agent 派生并行子任务">
-                <Toggle on={s.subagents} onChange={(v) => patch({ subagents: v })} />
-              </Row>
-              <Row label="默认模型" desc="子智能体继承主模型">
-                <span className="zc-muted">{String(params["model.name"] ?? s.model)}</span>
-              </Row>
-              <Row label="工具权限" desc="子智能体可用工具集">
-                <span className="zc-muted">继承父级</span>
-              </Row>
-            </Card>
-          )}
-
-          {section === "plugins" && (
-            <Card title="插件">
-              <Row label="已安装" desc="本地插件与技能包">
-                <span className="zc-muted">0 个</span>
-              </Row>
-              <Row label="市场源" desc="插件市场地址">
-                <button className="zc-btn" onClick={() => onToast("添加市场源待接入")}>添加源</button>
-              </Row>
-              <Row label="自动推荐" desc="根据任务推荐插件">
-                <Toggle on={false} onChange={() => {}} />
-              </Row>
-              <div className="zc-empty">还没有安装插件。添加市场源后在这里管理。</div>
-            </Card>
+            <>
+              <Card title="Agent 行为">
+                <Row label="工具搜索" desc="工具多时按需检索，而不是全量注入">
+                  <Toggle on={s.toolSearch} onChange={(v) => patch({ toolSearch: v })} />
+                </Row>
+                <Row label="提问后自动继续" desc="模型提问时自动选择首个选项">
+                  <Toggle on={s.autoContinue} onChange={(v) => patch({ autoContinue: v })} />
+                </Row>
+                <Row label="回复语言" desc="Agent 回复使用的语言">
+                  <select className="zc-select" value={s.replyLang} onChange={(e) => patch({ replyLang: e.target.value })}>
+                    <option>中文</option><option>English</option>
+                  </select>
+                </Row>
+                <Row label="权限模式" desc="沙箱边界与审批策略是一组真实设置，不是本地开关">
+                  <button className="zc-btn" onClick={() => go("permissions")}>
+                    打开「权限与沙箱」
+                  </button>
+                </Row>
+              </Card>
+              <Card title="子智能体">
+                <ParamRows
+                  items={schema.filter((i) => i.group === "subagents")}
+                  values={params}
+                  onChange={saveParam}
+                />
+                <div className="mem-hint">
+                  关闭后模型不再拿到 task 工具，正在生成的这一轮不受影响。
+                </div>
+              </Card>
+            </>
           )}
 
           {section === "mcp" && (
-            <Card title="MCP 服务器">
-              <Row label="服务器列表" desc="stdio / HTTP / SSE">
-                <span className="zc-muted">0 个</span>
-              </Row>
-              <Row label="自动连接" desc="启动时连接工作区 MCP">
-                <Toggle on onChange={() => {}} />
-              </Row>
-              <div className="zc-empty">添加 MCP 服务器后，工具会在启动时自动发现。</div>
-            </Card>
-          )}
+            <>
+              <Card title="连接状态">
+                <Row
+                  label="已连接 / 配置数"
+                  desc="stdio 起子进程，HTTP 直连远程；连不上只影响它自己"
+                >
+                  <span className={`zc-badge${mcpState?.ready ? " ok" : ""}`}>
+                    {mcpState ? `${mcpState.ready} / ${mcpState.configured ?? mcpState.servers.length}` : "读取中…"}
+                  </span>
+                </Row>
+                <Row label="可用工具" desc="已平铺成原生工具，模型直接就能调用">
+                  <span className="zc-muted">{mcpState?.tools ?? 0} 个</span>
+                </Row>
+                {mcpState?.configError && (
+                  <div className="mcp-error">配置有问题：{mcpState.configError}</div>
+                )}
+                <div className="mem-actions">
+                  <button className="zc-btn primary" onClick={reloadMcp} disabled={mcpBusy}>
+                    {mcpBusy ? "重连中…" : "重新连接"}
+                  </button>
+                  <span className="mem-hint">改完下面的 JSON 保存即可；连上之后工具表会自己刷新。</span>
+                </div>
+              </Card>
 
-          {(section === "skills" || section === "commands" || section === "hooks") && (
-            <Card title={current?.label || ""}>
-              <div className="zc-empty">{current?.desc}。当前为空，支持本地目录与 .md 文件。</div>
-            </Card>
-          )}
+              <Card title="服务器">
+                {!mcpState?.servers.length && (
+                  <div className="zc-empty">
+                    还没有 MCP 服务器。在下面的配置里加一条，例如
+                    <code className="mcp-inline">{`[{"name":"fs","command":"npx","args":["-y","@modelcontextprotocol/server-filesystem","."]}]`}</code>
+                  </div>
+                )}
+                {mcpState?.servers.map((sv) => (
+                  <div className="mcp-row" key={sv.name}>
+                    <div className="mcp-head">
+                      <span className={`mcp-dot ${sv.status}`} />
+                      <b>{sv.name}</b>
+                      <span className="zc-muted">{sv.transport}</span>
+                      <span className="mcp-target" title={sv.target}>{sv.target}</span>
+                      <span className="zc-muted" style={{ marginLeft: "auto" }}>
+                        {sv.toolCount} 个工具
+                      </span>
+                    </div>
+                    {sv.error && <div className="mcp-error">{sv.error}</div>}
+                    {sv.tools.length > 0 && (
+                      <div className="mcp-tools">
+                        {sv.tools.map((t) => (
+                          <span key={t.name} title={t.description}>
+                            {t.title || t.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </Card>
 
-          {section === "browser" && (
-            <Card title="浏览器">
-              <Row label="内置浏览器" desc="允许 Agent 打开网页并读取内容">
-                <Toggle on onChange={() => {}} />
-              </Row>
-              <Row label="导入 Chrome 数据" desc="一次性导入 Cookie 与登录态">
-                <button className="zc-btn" onClick={() => onToast("导入待接入")}>导入</button>
-              </Row>
-              <Row label="清理浏览数据" desc="清除缓存与站点数据">
-                <button className="zc-btn" onClick={() => onToast("清理待接入")}>清理</button>
-              </Row>
-            </Card>
-          )}
-
-          {section === "computer" && (
-            <Card title="电脑控制">
-              <Row label="桌面操作" desc="截图、点击、输入（需要授权）">
-                <Toggle on={false} onChange={() => onToast("桌面控制未启用")} />
-              </Row>
-              <div className="zc-empty">当前运行形态不提供系统级沙箱，启用前请确认权限范围。</div>
-            </Card>
-          )}
-
-          {section === "remote" && (
-            <Card title="远程设备">
-              <div className="zc-empty">SSH / WSL 远程工作区未启用。本地工作区可直接使用。</div>
-            </Card>
+              <Card title="配置">
+                <Row label="启动时自动连接" desc="关掉之后只在你点「重新连接」时才拉起">
+                  <Toggle
+                    on={Boolean(params["mcp.autoStart"])}
+                    onChange={(v) => saveParam("mcp.autoStart", v)}
+                  />
+                </Row>
+                <ParamRows
+                  items={schema.filter((i) => i.group === "mcp" && i.key === "mcp.servers")}
+                  values={params}
+                  onChange={saveParam}
+                />
+                <div className="zc-empty">
+                  每个工具的名字是 <code className="mcp-inline">mcp__服务器__工具</code>；
+                  MCP 调用默认按高风险走审批，可以在配置里给某个服务器加 <code className="mcp-inline">"risk": 1</code> 降级。
+                </div>
+              </Card>
+            </>
           )}
 
           {section === "shortcuts" && (
             <Card title="键盘快捷键">
-              <Row label="命令中心" desc="打开全局命令搜索"><kbd className="zc-kbd">Ctrl K</kbd></Row>
-              <Row label="新建任务" desc="在当前工作区新建"><kbd className="zc-kbd">Ctrl N</kbd></Row>
-              <Row label="打开工作区" desc="选择本地目录"><kbd className="zc-kbd">Ctrl O</kbd></Row>
-              <Row label="任务内查找" desc="在当前会话中搜索"><kbd className="zc-kbd">Ctrl F</kbd></Row>
-            </Card>
-          )}
-
-          {section === "index" && (
-            <Card title="索引库">
-              <Row label="工作区索引" desc="文件与符号索引状态">
-                <span className="zc-badge ok">就绪</span>
-              </Row>
-              <Row label="重建索引" desc="文件变更后可手动重建">
-                <button className="zc-btn" onClick={() => onToast("重建索引待接入")}>重建</button>
-              </Row>
+              <Row label="命令中心 / 搜索" desc="打开全局搜索（任务、消息、文件、网页）"><kbd className="zc-kbd">Ctrl K</kbd></Row>
+              <Row label="新建任务" desc="在当前分组里新建"><kbd className="zc-kbd">Ctrl N</kbd></Row>
+              <Row label="发送 / 换行" desc="输入框内"><kbd className="zc-kbd">Enter</kbd> / <kbd className="zc-kbd">Shift Enter</kbd></Row>
+              <Row label="重新生成" desc="最后一条回复下方"><kbd className="zc-kbd">悬停可见</kbd></Row>
             </Card>
           )}
 

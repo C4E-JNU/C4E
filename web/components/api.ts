@@ -46,6 +46,9 @@ export const API_URL = {
       maxResults ? `&maxResults=${maxResults}` : ""
     }`,
   fsDirs: (path = "") => `${API_BASE}/fs/dirs?path=${encodeURIComponent(path)}`,
+  // MCP：服务器状态与手动重连（工具由后端平铺成原生工具，前端只负责展示）
+  mcp: `${API_BASE}/mcp`,
+  mcpReload: `${API_BASE}/mcp/reload`,
   // root = 会话所属分组的文件夹；文件面板按分组取数，不是全机一个根
   tree: (path: string, root?: string) =>
     `${API_BASE}/files/tree?path=${encodeURIComponent(path)}${
@@ -196,4 +199,27 @@ export type WebSearchResult = {
   sources: WebSource[];
   count: number;
   truncated: boolean;
+};
+
+export type McpTool = { name: string; title: string; description: string };
+
+export type McpServer = {
+  name: string;
+  transport: "stdio" | "http" | string;
+  target: string;
+  status: "starting" | "ready" | "error" | "stopped" | "disabled" | string;
+  error: string;
+  tools: McpTool[];
+  toolCount: number;
+  risk?: number | string | null;
+};
+
+export type McpState = {
+  servers: McpServer[];
+  ready: number;
+  tools: number;
+  generation: number;
+  /** 配置那段 JSON 解析失败时的说明（服务器一个都不会启动） */
+  configError?: string;
+  configured?: number;
 };

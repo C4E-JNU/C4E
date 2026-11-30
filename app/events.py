@@ -40,6 +40,7 @@ TURN_START = "turn/start"
 ASSISTANT_START = "assistant/start"
 PART_TEXT = "part/text"
 PART_REASONING = "part/reasoning"
+PART_DATA = "part/data"       # AI SDK 自定义 data part（子智能体面板等进度通道）
 TOOL_CALL = "tool/call"
 TOOL_RESULT = "tool/result"
 PRESENT = "present"
@@ -180,6 +181,15 @@ def derive_messages(session_id: str) -> list[dict[str, Any]]:
             text = p.get("text") or ""
             if text.strip():
                 ensure_assistant(turn_id)["parts"].append({"type": "reasoning", "text": text})
+            continue
+
+        if etype == PART_DATA:
+            # data part 全量快照：同 partId 取最新一条（append 顺序天然保证）
+            ensure_assistant(turn_id)["parts"].append({
+                "type": p.get("partType") or "data-subagent",
+                "id": p.get("partId") or "",
+                "data": p.get("data"),
+            })
             continue
 
         if etype == TOOL_CALL:

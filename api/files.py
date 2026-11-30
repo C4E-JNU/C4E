@@ -11,10 +11,13 @@
 """
 from __future__ import annotations
 
+import mimetypes
 import os
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, Query
+from fastapi.responses import FileResponse
 
 from app import db, paths
 
@@ -24,10 +27,15 @@ SKIP_DIRS = {".git", ".venv", "node_modules", ".next", "__pycache__", "data", "d
 
 # 前端能直接预览的文本类型
 TEXT_EXT = {
-    ".md", ".txt", ".py", ".ts", ".tsx", ".js", ".jsx", ".json", ".yml", ".yaml",
-    ".toml", ".ini", ".cfg", ".css", ".scss", ".html", ".htm", ".sh", ".bat",
-    ".sql", ".csv", ".log", ".env", ".gitignore", ".dockerfile", "",
+    ".md", ".markdown", ".txt", ".py", ".ts", ".tsx", ".js", ".jsx", ".json", ".yml", ".yaml",
+    ".toml", ".ini", ".cfg", ".css", ".scss", ".html", ".htm", ".sh", ".bat", ".sql",
+    ".csv", ".tsv", ".log", ".env", ".gitignore", ".dockerfile", ".xml", ".svg", ".tex",
+    ".r", ".go", ".rs", ".java", ".c", ".h", ".cpp", ".php", ".rb", ".kt", ".swift", "",
 }
+
+# 浏览器能直接显示为资源的类型（走 /raw 端点，按 inline 返回）
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".ico", ".svg"}
+MEDIA_EXT = {".mp3", ".wav", ".ogg", ".m4a", ".flac", ".mp4", ".webm", ".mov", ".m4v"}
 
 
 def _allowed_roots() -> set[str]:
@@ -133,5 +141,38 @@ def read(path: str = Query(...), root: str = "", offset: int = 0, limit: int = 4
             "limit": limit,
             "size": target.stat().st_size,
         }
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
+@router.get("/raw")
+def raw(path: str = Query(...), root: str = "", download: bool = False):
+    """原始字节：图片 / PDF / 音视频 / 字体这些"浏览器自己能显示"的类型。
+
+    只给前端预览用，所以：
+    - 媒体类型按扩展名推断，推不出来就 application/octet-stream（浏览器不会猜成 html）
+    - 一律 inline + no-store，下载要显式加 download=1（带 Content-Disposition）
+    - HTML/SVG 也走这里，但前端必须放进 sandbox iframe，不能当同源文档执行
+    """
+    try:
+        base = _root(root)
+        target = paths.resolve_in(base, path)
+        if not target.is_file():
+            return {"error": "不是文件"}
+        suffix = target.suffix.lower()
+        media = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+        if suffix in {".md", ".markdown"}:
+            media = "text/markdown; charset=utf-8"
+        headers = {
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox; default-src 'none'; img-src data: blob:; "
+                                       "style-src 'unsafe-inline'",
+        }
+        if download or media == "application/octet-stream":
+            headers["Content-Disposition"] = (
+                f"attachment; filename*=UTF-8''{quote(target.name)}"
+            )
+        return FileResponse(target, media_type=media, headers=headers)
     except Exception as exc:
         return {"error": str(exc)}

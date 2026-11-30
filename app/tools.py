@@ -30,7 +30,7 @@ from pathlib import Path
 
 from langchain_core.tools import tool
 
-from . import context, permissions, present, shell, web
+from . import context, mcp_tools, permissions, present, shell, web
 from .paths import current_cwd, resolve_in
 
 _OPS = {
@@ -348,7 +348,10 @@ TOOL_SPEC: dict[str, dict[str, str]] = {
 
 
 def describe_tools() -> list[dict[str, str]]:
-    """给 /api/tools：名称 + 描述（给模型看的那句）+ 渲染意图（给前端用）+ 风险等级。"""
+    """给 /api/tools：名称 + 描述（给模型看的那句）+ 渲染意图（给前端用）+ 风险等级。
+
+    MCP 工具也在这里列出来：卡片要显示"来自哪个服务器"，前端不该靠猜名字。
+    """
     out: list[dict[str, str]] = []
     for t in TOOLS:
         spec = TOOL_SPEC.get(t.name, {"label": t.name, "intent": "generic", "hint": ""})
@@ -362,4 +365,10 @@ def describe_tools() -> list[dict[str, str]]:
                 "description": (t.description or "").strip().split("\n")[0][:120],
             }
         )
+    # 子智能体：开关关掉时前端就不渲染这张卡（后端同样不注册，见 agent.build_agent）
+    from . import subagent
+    decl = subagent.describe_task_tool()
+    if decl:
+        out.append(decl)
+    out.extend(mcp_tools.describe_mcp_tools())
     return out

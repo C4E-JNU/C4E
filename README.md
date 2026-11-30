@@ -124,11 +124,13 @@ web/
     AutomationPage.tsx 定时任务管理
     SettingsPage.tsx   全屏设置：20 分区 + schema 驱动参数 + 三层记忆 + 权限预设
     zcode/             从 ZCode 逐字复制的 ai-elements 与 ui 原语 + shims
-    affectui/          ToolCallCard 等（MIT；当前对话已改用 ToolCard，保留作审批面板备用）
+    SubagentPanel.tsx  子智能体面板（data-subagent 快照 → 步骤 + 报告）
   THIRD_PARTY_NOTICES.md  开源组件版权声明
 desktop/           Electron 壳：拉起本地内核 + 打包配置 + PyInstaller 脚本
 tests/
-  test_api.py      33 项：端点、事件、续传、产物、分组、参数与记忆、权限与审批、搜索、SSRF
+  test_api.py        端点、事件、续传、产物、分组、参数与记忆、权限与审批、搜索、SSRF
+  test_subagent.py   子智能体：工具集边界（只读/防递归）、开关联动、快照发射
+  fixtures/          mcp_demo_server.py：MCP 端到端与演示用的示例服务器
 Dockerfile / docker-compose.yml
 workspace/          默认工作区（分组目录建在它下面）
 ```
@@ -158,20 +160,39 @@ workspace/          默认工作区（分组目录建在它下面）
     那是最没用的搜索。
 13. **容器化是主流基线**：多阶段构建，Node 只在构建阶段出现；运行时非 root，SQLite 的
     `.db/-wal/-shm` 同一个命名卷，工作区单独 bind mount，不引入额外服务。
+14. **MCP 客户端（`app/mcp.py` / `app/mcp_tools.py`）**：stdio 子进程与 HTTP 远程两种
+    transport，官方 `mcp` 2.x SDK。服务器配置存 `mcp.servers`（JSON 数组），握手失败的
+    服务器只让自己 `error`、stderr 落 `data/mcp/<name>.log`，不影响其他服务器。工具平铺为
+    `mcp__<server>__<tool>`（对齐 Claude Code 命名空间），`inputSchema → pydantic` 动态建模，
+    模型看到真实参数。工具异步连上后 MCP generation 自增 → agent 按指纹自动重建；MCP 工具
+    默认风险 2（每次审批），配置里可写 `"risk": 1`。同步 LangGraph ↔ 异步 MCP 用一条常驻
+    事件循环线程桥接，调用超时即取消。
+15. **子智能体（`app/subagent.py`）**：`task` 工具把独立任务整体交给子代理（general-purpose
+    全工具 / explore 只读，都拿不到 task 本身，防递归），独立 thread 落同一个 checkpointer，
+    只把最终报告回给主对话；子代理的每次工具调用同样过权限守卫。执行期间的实时轨迹通过
+    AI SDK 自定义 data part（`data-subagent`，同一 id 反复发全量快照）推进 SSE，前端
+    `SubagentPanel` 渲染步骤与报告；事件日志新增 `part/data`，刷新后面板从日志重建。
+16. **富文本与文件预览**：助手与用户消息统一走 streamdown（KaTeX CSS、Mermaid、代码高亮
+    自带），`globals.css` 用 `@source` 扫描 `node_modules/streamdown`——Tailwind v4 不扫
+    `node_modules`，不写这条，代码块着色/列表圆点/表格边框全部缺失。文件浮窗按类型分发：
+    图片/音视频/PDF/HTML(sandbox iframe)/SVG/Markdown/CSV(表格)/JSON，二进制给下载；
+    大文件走 `/api/files/raw`（`CSP: sandbox`、嗅探防护、可选附件下载头）。
 
 ## 当前能力边界
 
 已落地：11 个工具 + 意图化工具卡、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
 产物双源、三层记忆与全参数上下文配置、权限三档 + 审批 + 审计、命令执行与拒绝列表、
-联网搜索（带来源）与安全抓取、全局搜索、定时任务、全屏设置、桌面端、单镜像部署。
+联网搜索（带来源）与安全抓取、全局搜索、定时任务、MCP 客户端（stdio/HTTP + 审批）、
+子智能体（task 工具 + 实时面板）、富文本渲染与文件预览、消息复制/编辑/重新生成、
+全屏设置、桌面端、单镜像部署。
 
-尚未落地（按优先级）：MCP 客户端与插件市场、子智能体面板、终端 PTY（WebSocket）、
-消息级操作（重试/编辑/队列）、向量索引（当前文件搜索是实时扫描，工作区很大时需要索引）。
+尚未落地（按优先级）：终端 PTY（WebSocket）、消息级操作中的"排队"、
+向量索引（当前文件搜索是实时扫描，工作区很大时需要索引）。
 
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 33 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 37 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 

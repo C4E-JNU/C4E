@@ -11,6 +11,8 @@
 
 import { useMemo, useState } from "react";
 import type { ToolSpec } from "./api";
+import { Icon, type IconName } from "./icons";
+import { MessageText } from "./zcode/MessageText";
 
 type Props = {
   name: string;
@@ -21,13 +23,15 @@ type Props = {
   errorText?: string;
 };
 
-const ICON: Record<string, string> = {
-  terminal: ">_",
-  diff: "±",
-  search: "⌕",
-  read: "▤",
-  web: "⊕",
-  generic: "•",
+// 意图 → 图标名。以前这里是 ">_" "±" "⌕" 这类字符，字号一改就大小不一
+const ICON: Record<string, IconName> = {
+  terminal: "terminal",
+  diff: "diff",
+  search: "search",
+  read: "file",
+  web: "globe",
+  mcp: "link",
+  generic: "dot",
 };
 
 function asText(v: unknown): string {
@@ -69,6 +73,15 @@ function summarize(intent: string, input: Record<string, unknown>): string {
       const path = str(input.path) || str(input.url);
       const offset = str(input.offset);
       return path ? `${path}${offset && offset !== "0" ? ` · 从第 ${offset} 行` : ""}` : "";
+    }
+    case "agent":
+      return str(input.description).slice(0, 72);
+    case "mcp": {
+      // MCP 工具的参数是外部定义的，不猜语义：把"键=值"摊平就够判断这次在干什么
+      const pairs = Object.entries(input)
+        .filter(([, v]) => typeof v === "string" || typeof v === "number" || typeof v === "boolean")
+        .map(([k, v]) => `${k}=${String(v).slice(0, 24)}`);
+      return pairs.slice(0, 3).join(" ") || "";
     }
     default: {
       const first = Object.values(input).find((v) => typeof v === "string");
@@ -198,6 +211,11 @@ export default function ToolCard({ name, spec, input, output, state, errorText }
       return <pre className="tc-pre">{outputText.slice(0, 4000)}</pre>;
     }
 
+    if (intent === "agent") {
+      // 报告走 markdown：子智能体的产出是要读的文章，不是日志
+      if (!outputText) return <div className="tc-empty">{running ? "子智能体运行中，实时步骤见下方面板…" : ""}</div>;
+      return <div className="md-view"><MessageText text={outputText} /></div>;
+    }
     return <pre className="tc-pre">{outputText.slice(0, 4000) || (running ? "调用中…" : "")}</pre>;
   }, [intent, args, outputText, running, full]);
 
@@ -211,8 +229,9 @@ export default function ToolCard({ name, spec, input, output, state, errorText }
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
       >
-        <span className="tc-ico" data-intent={intent}>{ICON[intent] || ICON.generic}</span>
+        <span className="tc-ico" data-intent={intent}><Icon name={ICON[intent] || "dot"} size={13} /></span>
         <span className="tc-label">{label}</span>
+        {intent === "mcp" && spec?.hint && <span className="tc-mcp-src">{spec.hint}</span>}
         {summary && <span className="tc-sum">{summary}</span>}
         {spec?.risk === "2" && <span className="tc-risk" title="可执行任意代码，默认需要授权">高风险</span>}
         <span className="tc-state">
@@ -220,7 +239,7 @@ export default function ToolCard({ name, spec, input, output, state, errorText }
             failed ? <span className="tc-dot err" title="失败" /> :
               <span className="tc-dot ok" title="完成" />}
         </span>
-        {hasBody && <span className={`tc-chev${open ? " open" : ""}`}>›</span>}
+        {hasBody && <Icon name="chevronRight" size={12} className={`tc-chev${open ? " open" : ""}`} />}
       </button>
 
       {open && hasBody && (

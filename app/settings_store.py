@@ -85,6 +85,13 @@ rd /s /q c:""",
     "model.maxTokens": 0,  # 0 = 供应商默认
     "model.topP": 1.0,
 
+    # MCP 服务器（JSON 数组）：stdio 用 command+args，远程用 url
+    "mcp.servers": "",
+    "mcp.autoStart": True,
+
+    # 子智能体
+    "agent.subagents": True,
+
     # 追加到系统提示的自定义指令（个性化）
     "prompt.append": "",
 }
@@ -272,6 +279,24 @@ SCHEMA: list[dict[str, Any]] = [
         "key": "model.topP", "group": "model", "kind": "float",
         "label": "top_p", "min": 0.01, "max": 1, "step": 0.01,
         "desc": "与温度配合采样；一般不用改。",
+    },
+    # MCP
+    {
+        "key": "mcp.autoStart", "group": "mcp", "kind": "bool",
+        "label": "启动时自动连接",
+        "desc": "打开：进程起来就把配置里的 MCP 服务器拉起。关闭：等你在插件页手动重连。",
+    },
+    {
+        "key": "mcp.servers", "group": "mcp", "kind": "text",
+        "label": "服务器配置（JSON）",
+        "desc": "数组，每项形如 {\"name\":\"fs\",\"command\":\"npx\",\"args\":[\"-y\",\"@modelcontextprotocol/server-filesystem\",\".\"]}；"
+                "远程写 {\"name\":\"x\",\"url\":\"https://…\"}。可选 risk（0/1/2，默认 2 表示每次调用都要审批）。",
+    },
+    # 子智能体
+    {
+        "key": "agent.subagents", "group": "subagents", "kind": "bool",
+        "label": "启用子智能体",
+        "desc": "给模型一个 task 工具，可以把独立任务整体交给子代理去跑（general-purpose 全工具 / explore 只读），只把报告带回主对话。",
     },
     # 个性化
     {

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_URL } from "./api";
+import { Icon, type IconName } from "./icons";
 import type { SearchHit, SearchResult, WebSearchResult, WebSource } from "./api";
 import type { GroupMeta, SessionMeta } from "./useSessions";
 
@@ -31,11 +32,11 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "web", label: "网页" },
 ];
 
-const KIND_ICON: Record<string, string> = {
-  session: "▤",
-  message: "❝",
-  file: "▧",
-  group: "▸",
+const KIND_ICON: Record<string, IconName> = {
+  session: "layers",
+  message: "file",
+  file: "diff",
+  group: "folder",
 };
 
 /**
@@ -269,7 +270,7 @@ export default function SearchPalette({
                   onMouseEnter={() => setIdx(i)}
                   onClick={() => activate(row)}
                 >
-                  <span className="pi-kind web">◈</span>
+                  <span className="pi-kind web"><Icon name="globe" size={13} /></span>
                   <span className="pi-title">
                     <small className="pi-group">
                       网页来源 · {hostOf(row.src.url)}
@@ -309,7 +310,7 @@ function HitRow({
   timeLabel: (ts: number) => string;
   q: string;
 }) {
-  const icon = KIND_ICON[hit.kind] || "•";
+  const icon = KIND_ICON[hit.kind] || "dot";
   const sub =
     hit.kind === "file"
       ? `${hit.group} · ${hit.path}${hit.line ? `:${hit.line}` : ""}`
@@ -320,7 +321,7 @@ function HitRow({
           : hit.group;
   return (
     <button className={`palette-item${active ? " on" : ""}`} onMouseEnter={onHover} onClick={onClick}>
-      <span className="pi-kind">{icon}</span>
+      <span className="pi-kind"><Icon name={icon} size={13} /></span>
       <span className="pi-title">
         <small className="pi-group">{sub}</small>
         {hit.kind === "session" || hit.kind === "group" ? (

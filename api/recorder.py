@@ -30,6 +30,7 @@ class TurnRecorder:
         self._text: dict[str, dict[str, Any]] = {}
         self._reasoning: dict[str, dict[str, Any]] = {}
         self._tools: dict[str, dict[str, Any]] = {}
+        self._data: dict[str, dict[str, Any]] = {}
         self._started = time.time()
         self._committed = False
 
@@ -109,6 +110,19 @@ class TurnRecorder:
                 part["errorText"] = evt.get("errorText", "")
             return
 
+        # 自定义 data part（子智能体面板等）：同一 id 反复发全量快照，记录只留
+        # 最新一份——事件日志要的是"最终长什么样"，不是每一次中间态。
+        if t and t.startswith("data-"):
+            did = evt.get("id") or t
+            part = self._data.get(did)
+            if part is None:
+                part = {"type": t, "id": did, "data": evt.get("data")}
+                self._data[did] = part
+                self.parts.append(part)
+            else:
+                part["data"] = evt.get("data")
+            return
+
     # ---- 落库 ----
     def commit(
         self,
@@ -145,6 +159,15 @@ class TurnRecorder:
                         events.append(
                             self.session_id, self.turn_id, events.PART_REASONING,
                             {"partId": f"{mid}_r{i}", "text": part.get("text", "")},
+                        )
+                    elif ptype.startswith("data-"):
+                        events.append(
+                            self.session_id, self.turn_id, events.PART_DATA,
+                            {
+                                "partId": part.get("id") or f"{mid}_d{i}",
+                                "partType": ptype,
+                                "data": part.get("data"),
+                            },
                         )
                     elif ptype.startswith("tool-"):
                         cid = part.get("toolCallId") or f"c_{uuid.uuid4().hex[:8]}"

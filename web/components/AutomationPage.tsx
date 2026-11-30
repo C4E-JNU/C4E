@@ -11,6 +11,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { API_URL } from "./api";
+import { Icon } from "./icons";
 
 type Kind = "daily" | "hourly" | "interval";
 
@@ -170,7 +171,7 @@ export default function AutomationPage({ open, onClose, onToast, onRan }: Props)
       <div className="auto-body">
         {items.length === 0 ? (
           <div className="auto-empty">
-            <div className="auto-empty-mark">◷</div>
+            <div className="auto-empty-mark"><Icon name="sparkle" size={34} strokeWidth={1.3} /></div>
             <h2>还没有自动化</h2>
             <p>比如「每天早上 9 点，汇总工作区里昨天改动过的文件」</p>
             <button className="auto-btn primary" onClick={() => setDraft({ ...BLANK })}>创建第一个</button>

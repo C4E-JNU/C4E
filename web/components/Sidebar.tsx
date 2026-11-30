@@ -332,7 +332,7 @@ export default function Sidebar({
         </button>
         <button className="q-row" onClick={onOpenPlugins}>
           <span className="q-ico">{ICON.plugins}</span>
-          <span>插件市场</span>
+          <span>插件与 MCP</span>
         </button>
       </div>
 

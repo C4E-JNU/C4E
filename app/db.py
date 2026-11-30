@@ -277,8 +277,11 @@ def create_session(
     title: str = "新任务",
     workspace: str | None = None,
     group_id: str | None = None,
+    session_id: str | None = None,
 ) -> dict[str, Any]:
-    sid = str(uuid.uuid4())
+    # session_id 允许调用方指定：/api/chat 允许客户端带 id 进来（乐观 UI、桌面端续跑）。
+    # 若这里另生成一个 uuid，事件会写到调用方的 id 下，而列表里那行永远是空任务。
+    sid = session_id or str(uuid.uuid4())
     now = time.time()
     with connect() as conn:
         conn.execute(

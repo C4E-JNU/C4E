@@ -14,7 +14,9 @@ def test_health_and_status():
     assert client.get("/api/health").json()["ok"] is True
     st = client.get("/api/status").json()
     assert st["model"] == "deepseek:deepseek-chat"
-    assert len(st["tools"]) == 11
+    # 11 个内置工具 + task（子智能体）；MCP 工具在测试进程里通常没配，不计数
+    names = set(st["tools"])
+    assert len(st["tools"]) == 12 and "task" in names
     assert "ready" in st  # 取代旧的 offline：现在只报告 key 是否就绪
     # 数据自洽：任何"分组存在但 workspace 对不上"的会话都是 bug
     assert st["integrity"] == []
@@ -24,7 +26,9 @@ def test_tool_specs_declare_render_intent():
     """工具只声明 6 类渲染意图，前端按意图分发，不按工具名分发。"""
     data = client.get("/api/tools").json()["tools"]
     intents = {t["intent"] for t in data}
-    assert intents <= {"generic", "terminal", "diff", "search", "read", "web"}
+    assert intents <= {"generic", "terminal", "diff", "search", "read", "web", "agent", "mcp"}
+    by_name_agent = {t["name"]: t for t in data}
+    assert by_name_agent["task"]["intent"] == "agent"
     by_name = {t["name"]: t for t in data}
     assert by_name["code_run_python"]["intent"] == "terminal"
     assert by_name["search_grep"]["intent"] == "search"

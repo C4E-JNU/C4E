@@ -113,6 +113,25 @@ def translate(langgraph_stream: Iterator[tuple], message_id: str | None = None) 
                     slot = calls.setdefault(cid, {"name": "", "raw": ""})
                     if tcc.get("name"):
                         slot["name"] = tcc["name"]
+                    if not slot.get("_announced"):
+                        # 参数一开始流就宣告卡片：主流协议（AI SDK v5+）的
+                        # tool-input-start / tool-input-delta 就是干这个的。
+                        # 等工具跑完才发卡片，用户会以为这几十秒"卡死了"。
+                        slot["_announced"] = True
+                        s = ensure_start()
+                        if s:
+                            yield s
+                        s = close_reasoning()
+                        if s:
+                            yield s
+                        s = close_text()
+                        if s:
+                            yield s
+                        yield frame({
+                            "type": "tool-input-start",
+                            "toolCallId": cid,
+                            "toolName": slot["name"] or "tool",
+                        })
                 else:
                     cid = index_to_id.get(idx)
                     if not cid:
@@ -122,7 +141,15 @@ def translate(langgraph_stream: Iterator[tuple], message_id: str | None = None) 
 
                 if tcc.get("name") and not slot["name"]:
                     slot["name"] = tcc["name"]
-                slot["raw"] += tcc.get("args") or ""
+                delta = tcc.get("args") or ""
+                if delta:
+                    slot["raw"] += delta
+                    if slot.get("_announced"):
+                        yield frame({
+                            "type": "tool-input-delta",
+                            "toolCallId": cid,
+                            "inputTextDelta": delta,
+                        })
 
         # ---- 工具结果：先补 input 帧，再发 output ----
         if isinstance(chunk, ToolMessage):
@@ -150,11 +177,13 @@ def translate(langgraph_stream: Iterator[tuple], message_id: str | None = None) 
                 if s:
                     yield s
 
-                yield frame({
-                    "type": "tool-input-start",
-                    "toolCallId": cid,
-                    "toolName": name,
-                })
+                if not slot.get("_announced"):
+                    # 兜底：参数从未流过（恢复执行等场景），补一张完整卡
+                    yield frame({
+                        "type": "tool-input-start",
+                        "toolCallId": cid,
+                        "toolName": name,
+                    })
                 yield frame({
                     "type": "tool-input-available",
                     "toolCallId": cid,

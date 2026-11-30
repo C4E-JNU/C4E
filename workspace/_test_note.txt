@@ -1,3 +1,0 @@
-fastWork 工具测试文件
-关键词：pineapple-42
-行3：用于验证 grep 搜索

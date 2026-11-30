@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { API_URL } from "./api";
 import type { Approval, PermissionPreset, PermissionState } from "./api";
+import { Icon } from "./icons";
 
 /**
  * 权限选择器：与 DSH / Claude Code 的 Permissions 选择器同语义。
@@ -58,7 +59,8 @@ export function PermissionPicker({
         onClick={() => setOpen((v) => !v)}
       >
         <span className={`perm-dot ${value?.mode || "workspace-write"}`} />
-        {label} ▾
+        {label}
+        <Icon name="chevronDown" size={11} className="pill-caret" />
       </button>
       {open && (
         <div className="perm-menu" role="menu">

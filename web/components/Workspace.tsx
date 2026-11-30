@@ -15,6 +15,7 @@ import NewTaskDialog from "./NewTaskDialog";
 import { loadSettings } from "./SettingsModal";
 import { useSessions } from "./useSessions";
 import type { GroupMeta } from "./useSessions";
+import { Icon } from "./icons";
 
 type Props = { onBack?: () => void };
 type Status = {
@@ -25,6 +26,19 @@ type Status = {
   usage?: Record<string, number>;
 };
 
+const S = (d: string) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.7}
+    strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+    <path d={d} />
+  </svg>
+);
+
+const HEAD_ICON = {
+  search: S("M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16ZM21 21l-4.3-4.3"),
+  panel: S("M4 4h16v16H4zM14 4v16"),
+  gear: S("M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM19.4 13a7.6 7.6 0 0 0 0-2l2-1.5-2-3.4-2.4.9a7.7 7.7 0 0 0-1.7-1L15 3h-4l-.3 2.5a7.7 7.7 0 0 0-1.7 1L6.6 5.6l-2 3.4L6.6 11a7.6 7.6 0 0 0 0 2l-2 1.5 2 3.4 2.4-.9c.5.4 1.1.8 1.7 1L11 21h4l.3-2.5c.6-.2 1.2-.6 1.7-1l2.4.9 2-3.4Z"),
+};
+
 /** 工作台：264px 侧栏（分组树）+ 主区（头部 / 对话 / 产物面板 / 终端） */
 export default function Workspace({ onBack }: Props) {
   void onBack;
@@ -32,7 +46,6 @@ export default function Workspace({ onBack }: Props) {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<string | undefined>();
   const [collapsed, setCollapsed] = useState(false);
-  const [terminalOpen, setTerminalOpen] = useState(false);
   const [sidePaneOpen, setSidePaneOpen] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [automationOpen, setAutomationOpen] = useState(false);
@@ -232,7 +245,7 @@ export default function Workspace({ onBack }: Props) {
           }}
           onOpenSettings={openSettings}
           onOpenAutomations={() => setAutomationOpen(true)}
-          onOpenPlugins={() => openSettings("plugins")}
+          onOpenPlugins={() => openSettings("mcp")}
           onOpenSearch={() => setSearchOpen(true)}
           offline={offline}
           onRetry={() => { void refresh().catch(() => {}); }}
@@ -245,27 +258,24 @@ export default function Workspace({ onBack }: Props) {
           <div className="ws-head-left">
             <h1 title={title}>{title}</h1>
             <span className={`ws-project${activeGroup ? "" : " muted"}`} title={activeGroup?.path}>
-              {activeGroup ? "▸ " : ""}{projectLabel}
+              {activeGroup && <Icon name="folder" size={12} />}
+              {projectLabel}
             </span>
           </div>
           <div className="ws-head-right">
-            <button className="icon-btn" title="搜索（Ctrl+K）" onClick={() => setSearchOpen(true)}>⌕</button>
-            <button
-              className="icon-btn"
-              title="记忆与上下文"
-              onClick={() => openSettings("memory")}
-            >◈</button>
+            <button className="icon-btn" title="搜索（Ctrl+K）" onClick={() => setSearchOpen(true)}>
+              {HEAD_ICON.search}
+            </button>
             <button
               className={`icon-btn${sidePaneOpen ? " on" : ""}`}
-              title="产物面板"
+              title={sidePaneOpen ? "收起产物面板" : "展开产物面板"}
               onClick={() => setSidePaneOpen((v) => !v)}
-            >◫</button>
-            <button
-              className={`icon-btn${terminalOpen ? " on" : ""}`}
-              title="终端"
-              onClick={() => setTerminalOpen((v) => !v)}
-            >▤</button>
-            <button className="icon-btn" title="设置" onClick={() => openSettings()}>⚙</button>
+            >
+              {HEAD_ICON.panel}
+            </button>
+            <button className="icon-btn" title="设置" onClick={() => openSettings()}>
+              {HEAD_ICON.gear}
+            </button>
           </div>
         </header>
 
@@ -283,6 +293,7 @@ export default function Workspace({ onBack }: Props) {
                 onFirstMessage={(text) => touch(activeId, text.slice(0, 40))}
                 onOpenContext={() => openSettings("context")}
                 onResync={resyncProgress}
+                fileRoot={fileRoot}
                 onTurnEnd={() => {
                   void refresh();
                   void refreshContext(activeId);
@@ -312,20 +323,6 @@ export default function Workspace({ onBack }: Props) {
             </aside>
           )}
         </div>
-
-        {terminalOpen && (
-          <section className="terminal-dock">
-            <div className="td-head">
-              <span className="td-tab on">终端</span>
-              <span className="td-tab">输出</span>
-              <button className="icon-btn td-x" onClick={() => setTerminalOpen(false)} title="关闭">×</button>
-            </div>
-            <div className="td-body">
-              <code>$ cd {fileRoot || "workspace"}</code>
-              <code className="td-dim">终端接入待实现（PTY / WebSocket）</code>
-            </div>
-          </section>
-        )}
       </div>
 
       <FileModal
