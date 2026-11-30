@@ -84,6 +84,13 @@ RISK: dict[str, int] = {
     "job_kill": 2,
     # 技能加载是纯读，计划模式两个工具本身零副作用
     "load_skill": 0,
+    # 知识图谱查询全是只读（库以 mode=ro 打开，SQL 也只放行 SELECT）：
+    # 按 0 处理，只读模式下也能查——科研场景里"查文献图谱"本来就该随时可用
+    "graph_schema": 0,
+    "graph_search": 0,
+    "graph_node": 0,
+    "graph_neighbors": 0,
+    "graph_query": 0,
     "enter_plan_mode": 0,
     "exit_plan_mode": 0,
 }

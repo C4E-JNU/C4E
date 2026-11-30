@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DEFAULT_SETTINGS, loadSettings, type Settings } from "./settings";
+import { ACCENTS, DEFAULT_SETTINGS, applyTheme, loadSettings, type Accent, type Settings } from "./settings";
 import { API_URL } from "./api";
 import type { ContextInfo, HooksState, McpState, MemoryData, MemoryLayer, ParamSpec } from "./api";
 import type { GroupMeta, SessionMeta } from "./useSessions";
@@ -230,8 +230,7 @@ export default function SettingsPage({
         const merged = { ...loadExt(), ...(remote as Partial<Ext>) };
         setS(merged);
         localStorage.setItem(EXT_KEY, JSON.stringify(merged));
-        document.documentElement.setAttribute("data-theme", merged.theme);
-        document.documentElement.style.setProperty("--font-scale", String(merged.fontScale));
+        applyTheme(merged);
       })
       .catch(() => {});
   }, [open, initial]);
@@ -287,8 +286,7 @@ export default function SettingsPage({
     const next = { ...s, ...p };
     setS(next);
     localStorage.setItem(EXT_KEY, JSON.stringify(next));
-    document.documentElement.setAttribute("data-theme", next.theme);
-    document.documentElement.style.setProperty("--font-scale", String(next.fontScale));
+    applyTheme(next);
     // 广播给 ChatView 等消费方：showThought/showTodo 是即时生效的显示开关
     window.dispatchEvent(new CustomEvent("c4e-settings-changed", { detail: next }));
     // 双写：本地立即生效（无闪烁），服务端持久化（重装/换设备仍在）
@@ -488,8 +486,26 @@ export default function SettingsPage({
 
           {section === "appearance" && (
             <Card title="外观">
-              <Row label="主题" desc="浅色 / 深色，跟随系统或手动">
+              <Row label="明暗" desc="底色与文字：浅色 / 深色，可与下面的强调色任意组合">
                 <Segmented value={s.theme} options={[["light", "浅色"], ["dark", "深色"]]} onChange={(v) => patch({ theme: v as "light" | "dark" })} />
+              </Row>
+              <Row label="强调色" desc="按钮、开关、链接与聚焦边框的颜色；主色结构不变">
+                <div className="accent-picker">
+                  {ACCENTS.map((a) => (
+                    <button
+                      key={a.id}
+                      className={`accent-dot${(s.accent || "mono") === a.id ? " on" : ""}`}
+                      style={{ ["--dot" as string]: a.dot }}
+                      title={`${a.label}（${a.from}）`}
+                      aria-label={a.label}
+                      aria-pressed={(s.accent || "mono") === a.id}
+                      onClick={() => patch({ accent: a.id as Accent })}
+                    >
+                      <i />
+                      <em>{a.label}</em>
+                    </button>
+                  ))}
+                </div>
               </Row>
               <Row label="字体大小" desc="界面文字缩放">
                 <Segmented

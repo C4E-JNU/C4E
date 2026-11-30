@@ -311,6 +311,142 @@
   --shadow: 0 2px 12px rgba(0, 0, 0, 0.4);
 }
 
+/* ============================================================
+   强调色（data-accent）—— 2026-12-01 用户特化
+   ------------------------------------------------------------
+   用户要求："参考我之前的前端配色，丰富新项目的主题色，目前只有两个太单调"。
+   色值取自旧项目 C4EAI 的 css/variables.css（--primary / --secondary 那组），
+   取它在浅色/深色下各自可读的版本，不是新编色号。
+
+   主流只有明暗两档（ZCode 用 .dark 切换，dsh 没有主题），"可选色相"属于
+   VS Code / GitHub 那一类产品的做法 —— 所以这里是**特化**，面试要讲清。
+
+   为什么只覆盖这几个变量：ZCode 的色板里"彩色只用于状态与节点类型"，
+   底色/边框/面板全是中性灰。换色相时只动强调相关的 5 个，结构和对比度不变——
+   全覆盖底色会连带改掉 40 多个组件的观感，那是换皮不是换主题。
+   例外只有琥珀：护眼的本质就是暖底色，只改按钮色不叫护眼。
+   ============================================================ */
+
+/* —— 翠绿（旧 theme-emerald）—— */
+:root[data-accent="emerald"][data-theme="light"] {
+  --color-primary: #047857;
+  --color-primary-foreground: #fff;
+  --color-brand: #065f46;
+  --color-icon-blue: #059669;
+  --color-input-border-focused: #047857b3;
+}
+:root[data-accent="emerald"][data-theme="dark"] {
+  --color-primary: #34d399;
+  --color-primary-foreground: #04281b;
+  --color-brand: #6ee7b7;
+  --color-icon-blue: #34d399;
+  --color-input-border-focused: #34d399b3;
+}
+
+/* —— 琥珀护眼（旧 theme-warm）：唯一连带改底色的，暖纸感是它的用途 —— */
+:root[data-accent="amber"][data-theme="light"] {
+  --color-primary: #b45309;
+  --color-primary-foreground: #fff;
+  --color-brand: #92400e;
+  --color-icon-blue: #d97706;
+  --color-input-border-focused: #b45309b3;
+  --color-background: #fbf6ea;
+  --color-sidebar: #f4ecda;
+  --color-panel: #fffdf7;
+  --color-card: #fffdf7;
+  --color-header: #fffdf7;
+  --color-menu: #fffdf7;
+  --color-popover: #fffdf7;
+  --color-input: #fffdf7;
+  --color-foreground: #433422;
+  --color-foreground-subtle: #43342299;
+  --color-foreground-subtlest: #43342266;
+  --color-border: #4334221f;
+  --color-card-border: #4334221f;
+}
+:root[data-accent="amber"][data-theme="dark"] {
+  --color-primary: #fbbf24;
+  --color-primary-foreground: #2b1a02;
+  --color-brand: #fcd34d;
+  --color-icon-blue: #fbbf24;
+  --color-input-border-focused: #fbbf24b3;
+  --color-background: #17130d;
+  --color-sidebar: #1c1710;
+  --color-panel: #221c14;
+  --color-card: #2a2218;
+  --color-header: #221c14;
+  --color-menu: #2a2218;
+  --color-popover: #2a2218;
+  --color-input: #2a2218;
+  --color-foreground: #f0e6d6;
+  --color-foreground-subtle: #f0e6d699;
+  --color-foreground-subtlest: #f0e6d64d;
+}
+
+/* —— 靛蓝（旧默认主题 #4361ee / theme-midnight）—— */
+:root[data-accent="indigo"][data-theme="light"] {
+  --color-primary: #4f46e5;
+  --color-primary-foreground: #fff;
+  --color-brand: #4338ca;
+  --color-icon-blue: #4361ee;
+  --color-input-border-focused: #4f46e5b3;
+}
+:root[data-accent="indigo"][data-theme="dark"] {
+  --color-primary: #a5b4fc;
+  --color-primary-foreground: #1e1b4b;
+  --color-brand: #c7d2fe;
+  --color-icon-blue: #818cf8;
+  --color-input-border-focused: #a5b4fcb3;
+}
+
+/* —— 樱花粉（旧 theme-pink）—— */
+:root[data-accent="sakura"][data-theme="light"] {
+  --color-primary: #db2777;
+  --color-primary-foreground: #fff;
+  --color-brand: #be185d;
+  --color-icon-blue: #ff7eb9;
+  --color-input-border-focused: #db2777b3;
+}
+:root[data-accent="sakura"][data-theme="dark"] {
+  --color-primary: #f9a8d4;
+  --color-primary-foreground: #4a0d2b;
+  --color-brand: #fbcfe8;
+  --color-icon-blue: #f9a8d4;
+  --color-input-border-focused: #f9a8d4b3;
+}
+
+/* —— 梦境紫（旧 theme-macaron-violet）—— */
+:root[data-accent="violet"][data-theme="light"] {
+  --color-primary: #7c3aed;
+  --color-primary-foreground: #fff;
+  --color-brand: #6d28d9;
+  --color-icon-blue: #a78bfa;
+  --color-input-border-focused: #7c3aedb3;
+}
+:root[data-accent="violet"][data-theme="dark"] {
+  --color-primary: #c4b5fd;
+  --color-primary-foreground: #2e1065;
+  --color-brand: #ddd6fe;
+  --color-icon-blue: #c4b5fd;
+  --color-input-border-focused: #c4b5fdb3;
+}
+
+/* —— 晴空蓝（旧 theme-macaron-blue）—— */
+:root[data-accent="sky"][data-theme="light"] {
+  --color-primary: #0284c7;
+  --color-primary-foreground: #fff;
+  --color-brand: #0369a1;
+  --color-icon-blue: #0ea5e9;
+  --color-input-border-focused: #0284c7b3;
+}
+:root[data-accent="sky"][data-theme="dark"] {
+  --color-primary: #7dd3fc;
+  --color-primary-foreground: #082f49;
+  --color-brand: #bae6fd;
+  --color-icon-blue: #7dd3fc;
+  --color-input-border-focused: #7dd3fcb3;
+}
+
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; height: 100%; }
 body {
@@ -3627,3 +3763,42 @@ body.fw-resizing, body.fw-resizing * { user-select: none !important; }
 .wf-md p { margin: 6px 0; }
 .wf-md ul, .wf-md ol { margin: 6px 0; padding-left: 20px; }
 .wf-md pre { max-height: none; }
+
+/* ============================================================
+   设置 · 外观 · 强调色色板（2026-12-01 用户特化）
+   色板只是 data-accent 的入口，真正生效的是上面那组 token 覆盖。
+   原生 <button> 不用重设 border/background，这里显式清掉，避免各浏览器主题差异。
+   ============================================================ */
+.accent-picker {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.accent-dot {
+  display: inline-flex; flex-direction: column; align-items: center; gap: 3px;
+  padding: 5px 6px 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: none; cursor: pointer;
+  color: var(--color-foreground-subtle);
+}
+.accent-dot:hover { background: var(--color-hover); }
+.accent-dot i {
+  width: 18px; height: 18px; border-radius: 50%;
+  background: var(--dot);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12);
+}
+.accent-dot em {
+  font-style: normal; font-size: 11px; line-height: 1;
+  color: var(--color-foreground-subtlest);
+}
+.accent-dot.on {
+  border-color: var(--dot);
+  background: color-mix(in oklab, var(--dot) 10%, transparent);
+}
+.accent-dot.on em { color: var(--color-foreground); font-weight: 600; }
+/* 选中态再加一圈：只靠边框色时，"黑白"这个点会和黑色边框糊在一起看不出选中 */
+.accent-dot.on i {
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12), 0 0 0 2px var(--color-background), 0 0 0 3.5px var(--dot);
+}
+/* "黑白"那个点的色值在中性主题里要靠前景色，否则深色模式下看不见 */
+:root[data-theme="dark"] .accent-dot[aria-label="黑白"] i { background: #e5e5e5; }

@@ -30,7 +30,8 @@ from pathlib import Path
 
 from langchain_core.tools import tool
 
-from . import context, jobs, mcp_tools, permissions, plan as plan_mode, present, shell, skills, web
+from . import context, graph, jobs, mcp_tools, permissions, present, shell, skills, web
+from . import plan as plan_mode
 from .paths import current_cwd, resolve_in
 
 _OPS = {
@@ -533,6 +534,8 @@ TOOLS = [
     todo_write,
     load_skill, enter_plan_mode, exit_plan_mode,
     web_search, web_fetch, present_file,
+    # 知识图谱（TruthCross）：只读查询工具，定义在 graph.py，这里并入同一张工具表
+    *graph.TOOLS,
 ]
 
 # 渲染意图：前端按这个分发卡片，不按工具名
@@ -567,7 +570,9 @@ def describe_tools() -> list[dict[str, str]]:
     """
     out: list[dict[str, str]] = []
     for t in TOOLS:
-        spec = TOOL_SPEC.get(t.name, {"label": t.name, "intent": "generic", "hint": ""})
+        # 图谱工具的渲染意图在 graph.py 里声明（模块内聚），这里合并查找
+        spec = TOOL_SPEC.get(t.name) or graph.SPEC.get(t.name) or {
+            "label": t.name, "intent": "generic", "hint": ""}
         out.append(
             {
                 "name": t.name,

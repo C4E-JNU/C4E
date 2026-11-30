@@ -80,8 +80,19 @@ npm run dist:win                # 打包安装程序
 | `FW2_DEEPSEEK_API_KEY` | API key（必填） | 空 |
 | `FW2_SQLITE_PATH` | 会话持久化文件 | `data/checkpoints.sqlite` |
 | `FW2_WORKSPACE` | 文件工具工作根 | `.` |
+| `TRUTHCROSS_GRAPH` | 图谱导入源目录（供 `scripts/import_graph.py` 用） | 内置的论文数据路径 |
 
 数据层只有一种 SQLite（WAL 模式）：零外部服务、重启不丢会话、50 人规模单库够用。不做多后端切换——那是框架能力，不是产品功能。
+
+**知识图谱要单独导一次**（97MB，不进仓库）：
+
+```bash
+python scripts/import_graph.py            # 读 TRUTHCROSS_GRAPH，写到 data/graph/truthcross.sqlite
+python scripts/import_graph.py --check    # 只统计：30 标签 / 30 关系各多少
+```
+
+没导库时五个 `graph_*` 工具会明确回"还没导入"，系统提示里也不会注入图谱那一段——
+不会出现"模型以为能查、结果查了个空的"。
 
 ## 目录
 
@@ -99,6 +110,7 @@ app/
   auth.py          本地账户：PBKDF2 口令 + 随机令牌（只存摘要）+ 注册/登录/改资料
   custom_tools.py  工具开关（tools.disabled）+ 自定义命令行工具（data/tools/*.json）
   workflows.py     工作流：几步子智能体串行，支持 {{input}} / {{prev}}
+  graph.py         知识图谱查询：schema / 搜索 / 节点 / 邻居 / 只读 SQL（SQLite，mode=ro）
   permissions.py   权限引擎：沙箱模式 / 审批策略 / 一次性授权 / 审计 / 工具守卫
   shell.py         受约束的命令执行：拒绝列表、超时杀进程树、输出上限、密钥过滤
   web.py           联网：搜索（Bing RSS / SearXNG / Tavily / Exa）+ 抓取（SSRF 防护）
@@ -140,6 +152,8 @@ web/
     ChatOutline.tsx    右缘对话历史标尺（悬停展开成可点的轮次列表）
   THIRD_PARTY_NOTICES.md  开源组件版权声明
 desktop/           Electron 壳：拉起本地内核 + 打包配置 + PyInstaller 脚本
+scripts/
+  import_graph.py  TruthCross 图谱导入器：graph_export/*.json → data/graph/truthcross.sqlite
 tests/
   test_api.py        端点、事件、续传、产物、分组、参数与记忆、权限与审批、搜索、SSRF
   test_subagent.py   子智能体：工具集边界（只读/防递归）、开关联动、快照发射
@@ -149,6 +163,7 @@ tests/
   test_hooks.py      Hooks：两层配置、matcher 三态、输出协议、信任门禁、审计
   test_multimodal.py 图片输入：magic bytes 嗅探、落盘引用、adapter、非视觉降级、事件派生
   test_v9_freedom.py 账户口令/令牌/越权、工具开关过滤、自定义工具建模与校验、技能增删改名、工作流校验与占位符串联
+  test_graph.py      图谱：导入计数、名字抽取、同名聚合、属性裁剪、方向查询、只读防护（SQL 白名单 + mode=ro）
   fixtures/          mcp_demo_server.py：MCP 端到端与演示用的示例服务器
 Dockerfile / docker-compose.yml
 workspace/          默认工作区（分组目录建在它下面）
@@ -286,6 +301,49 @@ workspace/          默认工作区（分组目录建在它下面）
     （`agent.maxSteps` 10–500 → `recursion_limit`），并写明"换 Loop 需要改内核"，
     不给一个点了没用的假开关。
 
+25. **知识图谱走"受控查询"而不是向量 RAG**（`app/graph.py` + `scripts/import_graph.py`）：
+    TruthCross 是把 Fenton / 类 Fenton 催化降解文献抽成的一张图——**46,289 节点 / 100,888 边 /
+    30 种节点标签 / 30 种关系**（Paper → Catalyst → Experiment → VariableExperiment → Curve，
+    外加 Contradiction 记录"论文结论与自身数据矛盾"）。主流让智能体查图谱有两条路：
+    ① 跑 Neo4j + 官方 `mcp-neo4j-cypher` 让模型写 Cypher；② 数据落进手边的库、给一组受控工具
+    （官方 `mcp-server-sqlite` 的"列库 → 描述表 → 只读查询"就是这个形态）。本项目是
+    **单机零外部服务**的定位，走 ②，但保留 ① 的能力等价物：`graph_query` 只放行 SELECT，
+    表就是 `nodes / edges` 两张，模型想写 Cypher 时写等价 SQL 即可。
+
+    五个只读工具（`graph_schema` / `graph_search` / `graph_node` / `graph_neighbors` /
+    `graph_query`），风险等级 0——只读模式下也能查，科研场景里"查文献图谱"本来就该随时可用。
+    三个刻意为之的设计：
+
+    - **schema 先行**：业务键长这样 `05_Khovanets(e)::C1`，模型不可能猜出来。所以
+      `graph_schema` 返回标签/关系/代表属性 + 一段"先搜再查"的流程，`graph_search` 同时匹配
+      `name` 与 `key`（模型经常直接给 `paper_id`）。
+    - **同名聚合**：`Fe3O4` 这一个名字对应 384 个 Catalyst 节点，逐个列给模型是纯噪声。
+      搜索按 `(label, name)` 分组，一行给一个代表 key + `×N 个同名节点`，顶部再给按标签的分布。
+    - **体积控制**：Catalyst 有 113 个属性（73 个非空）。`graph_node` 按预算填正文，
+      超出的部分**只列字段名**并给出 `json_extract` 写法——模型知道"还有什么"，又不会被 5KB
+      属性撑爆上下文。单次返回上限 6KB。
+
+    **GraphRAG 为什么没做**：微软那条路是"LLM 预先把社区写成摘要 + embedding 检索"，
+    适合没有明确 schema 的文本堆。这张图是强 schema 的，结构性问题（"哪些催化剂同时含 Fe 和 Cu
+    且在 pH=3 下去除率 >90%"）向量近邻答不了；让模型写查询更准、更便宜、可解释。
+    这也与项目既有结论一致：dsh / ZCode 源码里都没有 embedding 向量检索。
+
+    数据不进仓库（97MB）：`data/` 整体在 `.gitignore` 里，仓库只提交导入器。复现方式：
+    `python scripts/import_graph.py --src <graph_export 目录>`，3.8 秒建好库；
+    `--check` 只统计不写盘。库以 `mode=ro` 打开——白名单是"不让人误写"，只读打开是
+    "写不进去"，两层都在。
+
+26. **主题是"明暗 × 强调色"两个维度**（`web/components/settings.ts` + `globals.css`，用户特化）：
+    用户要求"参考旧项目 C4EAI 丰富主题色，现在只有两个太单调"。主流只有明暗两档（ZCode 用
+    `.dark` 类、dsh 没有主题），"可选色相"是 VS Code / GitHub 那一类产品的做法，所以这是特化。
+    做成两个正交维度而不是写死 10 套主题：`data-theme`（light/dark）管底色与文字，
+    `data-accent`（黑白 / 翠绿 / 琥珀 / 靛蓝 / 樱花 / 梦境紫 / 晴空）只覆盖
+    `primary / brand / icon-blue / input-border-focused` 五个变量——结构和对比度不变，
+    CSS 只有 12 条短规则。色值全部取自旧项目 `css/variables.css` 的 `--primary/--secondary`，
+    取浅色/深色下各自可读的版本，不是新编色号。唯一连带改底色的例外是**琥珀**：护眼的
+    本质就是暖纸底，只换按钮色不叫护眼。主题应用统一走 `applyTheme()`，
+    此前 `data-theme` 在 Workspace 与 SettingsPage 里各写两遍，加个维度就得改四处。
+
 ## 当前能力边界
 
 已落地：21 个工具 + 意图化工具卡（含 todo_write 任务清单、files_glob、read_image 图片 OCR、后台任务三件套 job_list/output/kill、shell_run 后台参数）、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
@@ -299,6 +357,8 @@ Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测
 本地账户（PBKDF2 口令 + 摘要令牌 + 可选强制登录 + 本机应急解锁）、
 可拖动可缩放的悬浮窗（无背景模糊，工具卡/产物/搜索命中同一打开链路）、
 自由度四项（工具开关与分组批量、自定义命令行工具、技能增删改、工作流串行流水线）、
+知识图谱查询（TruthCross 46k 节点 / 101k 边，schema + 搜索 + 节点 + 邻居 + 只读 SQL 五个只读工具）、
+明暗 × 7 种强调色主题、
 全屏设置、桌面端、单镜像部署。
 
 尚未落地（按优先级）：终端 PTY（WebSocket）。
@@ -309,7 +369,7 @@ Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 111 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 125 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 
@@ -321,3 +381,10 @@ read-before-edit。
 真实模型端到端（本轮）：只读模式下模型调用 `files_write` 被拒（`权限受限：当前是只读模式`，
 文件确实没生成）→ 切到工作区写入后同一请求成功 → 完全访问 + 逐次询问下 `shell_run`
 弹出授权，允许一次后命令执行、`approval/asked` / `approval/decided` 进事件日志。
+
+图谱端到端（本轮，真实模型 + 46k 节点库）：问"Fe3O4 相关催化剂有多少个、哪个体系实验数最多"，
+模型自行走了 `graph_schema` → `graph_search` → `graph_node` / `graph_neighbors` →
+`graph_query` ×18 次，最终给出 **三种计数口径**（名称含 Fe3O4 = 384、属性提到 = 640、
+经 `HAS_PHASE→Phase(Fe3O4)` 晶相关联 = 434），并列出实验数 Top 催化剂（`Fe3O4/HA` 13 个实验，
+key `1-s2.0-S030438941100389X-main::C1`），还主动指出"只按名称统计会漏掉 m-CMC-K"这个口径陷阱。
+三个数分别与 `nodes_Catalyst.json` 的 384、Phase 节点的 `catalyst_count=434` 对上。

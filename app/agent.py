@@ -34,7 +34,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_deepseek import ChatDeepSeek
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from . import agents_store, checkpoints, custom_tools, events, hooks, mcp, media, memory, permissions, plan, settings_store, skills
+from . import agents_store, checkpoints, custom_tools, events, graph, hooks, mcp, media, memory, permissions, plan, settings_store, skills
 from .config import settings
 from .mcp_tools import build_mcp_tools
 from .tools import TOOLS
@@ -114,6 +114,10 @@ def _build_middleware(cfg: dict):
         skills_block = skills.prompt_section()
         if skills_block:
             parts.append(skills_block)
+        # 本地知识图谱：库存在才注入（没有库就别让模型去查一个空入口）
+        graph_block = graph.prompt_section()
+        if graph_block:
+            parts.append(graph_block)
         # 计划模式提示：守卫负责硬拦截，这里负责让模型知道自己处于什么状态
         if plan.is_active(permissions.current_session()):
             parts.append(

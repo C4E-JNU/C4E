@@ -13,7 +13,7 @@ import SearchPalette from "./SearchPalette";
 import DraftGroupPicker from "./DraftGroupPicker";
 import MemoryQuick from "./MemoryQuick";
 import AuthDialog, { type AuthMode, type AuthState } from "./AuthDialog";
-import { loadSettings } from "./settings";
+import { applyTheme, loadSettings } from "./settings";
 import { useSessions } from "./useSessions";
 import type { GroupMeta } from "./useSessions";
 import { Icon } from "./icons";
@@ -109,8 +109,7 @@ export default function Workspace() {
   useEffect(() => {
     // 先用本地缓存点亮界面（无闪烁），再用服务端设置校正
     const s = loadSettings();
-    document.documentElement.setAttribute("data-theme", s.theme);
-    document.documentElement.style.setProperty("--font-scale", String(s.fontScale));
+    applyTheme(s);
     fetch(API_URL.settings, { cache: "no-store" })
       .then((r) => r.json())
       .then((d: { settings?: Record<string, unknown> }) => {
@@ -118,8 +117,7 @@ export default function Workspace() {
         if (Object.keys(remote).length === 0) return;
         const merged = { ...s, ...(remote as Partial<typeof s>) };
         localStorage.setItem("c4e.settings.v1", JSON.stringify(merged));
-        document.documentElement.setAttribute("data-theme", merged.theme);
-        document.documentElement.style.setProperty("--font-scale", String(merged.fontScale));
+        applyTheme(merged);
       })
       .catch(() => {});
 
