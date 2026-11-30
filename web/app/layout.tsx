@@ -10,7 +10,7 @@ export const metadata: Metadata = {
   description: "C4E 智能体工作台 · LangGraph + FastAPI + AI SDK",
   icons: {
     icon: "/favicon.ico",
-    apple: "/c4e-icon.png",
+    apple: "/c4e-icon.png?v=2",
   },
 };
 

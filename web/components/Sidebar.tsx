@@ -312,7 +312,7 @@ export default function Sidebar({
   return (
     <aside className="ws-sidebar">
       <div className="sb-head">
-        <img src="/c4e-icon.png" alt="C4E" className="sb-logo" />
+        <img src="/c4e-icon.png?v=2" alt="C4E" className="sb-logo" />
         <span className={`sb-badge${ready ? "" : " idle"}`} title={ready ? "内核在线" : "内核未连接"}>
           {ready ? "就绪" : "离线"}
         </span>

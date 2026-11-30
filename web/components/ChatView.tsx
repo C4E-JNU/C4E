@@ -327,7 +327,7 @@ function MessageRow({
   }
   return (
     <div className="msg assistant">
-      <div className="msg-avatar"><img src="/c4e-icon.png" alt="" /></div>
+      <div className="msg-avatar"><img src="/c4e-icon.png?v=2" alt="" /></div>
       <div className="msg-body">
         <AssistantParts
           message={message}
@@ -892,7 +892,7 @@ export default function ChatView({
     return (
       <div className="welcome-wrap">
         <div className="welcome-hero">
-          <img className="welcome-logo" src="/c4e-logo-tight.png" alt="C4E" draggable={false} />
+          <img className="welcome-logo" src="/c4e-logo-tight.png?v=2" alt="C4E" draggable={false} />
           <h1 className="welcome-greet">{greeting()}</h1>
           <p className="welcome-sub">C4E Agent · 本地工作区 · LangGraph 内核</p>
         </div>

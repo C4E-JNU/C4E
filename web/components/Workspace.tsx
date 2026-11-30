@@ -322,7 +322,7 @@ export default function Workspace() {
               <div className="conv-loading" />
             ) : (
               <div className="conv-standby">
-                <img src="/c4e-logo-tight.png" alt="C4E" />
+                <img src="/c4e-logo-tight.png?v=2" alt="C4E" />
                 <p>没有进行中的任务。新建任务时先给分组起名，产出文件会落在这个分组的文件夹里。</p>
                 <button className="zc-btn primary" onClick={() => setNewTaskOpen(true)}>新建任务</button>
               </div>
