@@ -52,7 +52,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app import checkpoints, context as ctx_util, hooks
 from app import db, events, media, memory, ocr, paths, present, permissions, search, snapshot, web
-from app import mcp, settings_store, subagent
+from app import agents_store, mcp, settings_store, subagent
 from app.agent import get_agent, rebuild_thread_from_events, stream_events
 from app.config import settings
 from app.scheduler import execute as run_automation, next_run_ts, scheduler_loop
@@ -260,6 +260,74 @@ def list_dirs(path: str = ""):
         return {"path": path, "items": [], "error": str(exc)}
 
 
+# ---------------- 自定义子智能体 ----------------
+
+def _group_path(group_id: str | None) -> str | None:
+    """代理的作用域目录：传了分组就给项目级路径，否则只有用户级。"""
+    if not group_id:
+        return None
+    group = db.get_group(group_id)
+    if not group:
+        raise HTTPException(status_code=404, detail="group not found")
+    return group["path"]
+
+
+@app.get("/api/agents")
+def list_agents(groupId: str | None = None):
+    """子智能体清单：内置 + 用户级 + 当前分组的项目级（同名覆盖）。
+
+    返回 colors / dirs 是为了让设置页能画色板、并告诉用户文件到底写在哪，
+    而不是把路径硬编码在前端。
+    """
+    group_path = _group_path(groupId)
+    return {
+        "agents": agents_store.list_agents(group_path),
+        "colors": agents_store.COLORS,
+        "dirs": {
+            "user": str(agents_store.user_dir()),
+            "project": str(agents_store.project_dir(group_path)) if group_path else "",
+        },
+    }
+
+
+@app.post("/api/agents")
+async def create_agent(request: Request):
+    body: dict[str, Any] = {}
+    try:
+        body = await request.json()
+    except Exception:
+        pass
+    try:
+        saved = agents_store.save_agent(body, _group_path(body.get("groupId")))
+    except agents_store.AgentError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"agent": saved}
+
+
+@app.put("/api/agents/{name}")
+async def update_agent(name: str, request: Request):
+    body: dict[str, Any] = {}
+    try:
+        body = await request.json()
+    except Exception:
+        pass
+    body.setdefault("previousName", name)
+    try:
+        saved = agents_store.save_agent(body, _group_path(body.get("groupId")))
+    except agents_store.AgentError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"agent": saved}
+
+
+@app.delete("/api/agents/{name}")
+def delete_agent(name: str, scope: str = "user", groupId: str | None = None):
+    try:
+        removed = agents_store.delete_agent(name, scope, _group_path(groupId))
+    except agents_store.AgentError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "removed": removed}
+
+
 # ---------------- 会话 ----------------
 
 @app.get("/api/sessions")
@@ -451,8 +519,21 @@ def _require_session(session_id: str) -> dict[str, Any]:
 
 
 @app.get("/api/permissions")
-def get_permissions(sessionId: str):
-    """当前会话的权限状态：给输入框下方的选择器用。"""
+def get_permissions(sessionId: str = ""):
+    """当前会话的权限状态：给输入框下方的选择器用。
+
+    sessionId 为空时返回"全局默认"——草稿页（还没建会话）也要能显示并预选
+    权限，否则那颗药丸在新建任务页上是个点不动的死按钮。
+    """
+    if not sessionId:
+        policy = permissions.policy_of("")
+        return {
+            "sessionId": "",
+            **policy,
+            "preset": permissions.preset_name(""),
+            "presets": permissions.PRESETS,
+            "pending": [],
+        }
     _require_session(sessionId)
     policy = permissions.policy_of(sessionId)
     return {

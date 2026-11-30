@@ -116,17 +116,19 @@ web/
     Sidebar.tsx        分组树：置顶区、组头菜单、拖拽换组、归档区
     ChatView.tsx       useChat 流 + 欢迎页 + 上下文页脚
     ToolCard.tsx       工具卡：按 intent（terminal/diff/search/read/web/generic）分发
-    NewTaskDialog.tsx  新建任务：分组必填 + 目录选择
+    DraftGroupPicker.tsx 新建任务页顶栏的落点分组选择器（默认选中当前分组）
     TracePanel.tsx     产物（present + 轮次 diff）/ 文件树
     FileModal.tsx      文件悬浮窗（行号 gutter、分段读取）
     Permissions.tsx    权限选择器 + 审批卡（允许一次 / 本会话总是允许 / 拒绝）
     SearchPalette.tsx  全局搜索：任务/消息/文件/网页，带来源
-    MemoryQuick.tsx    侧栏内嵌三层记忆快速编辑（用户特化：不进设置页直达）
+    MemoryQuick.tsx    三层记忆快捷编辑（2026-12-01 用户要求：挂在右侧面板「记忆」页）
     AutomationPage.tsx 自动化内容区（已并入设置页，2026-12-01 用户要求）
     settings.ts        前端本地偏好（主题/字号）
-    SettingsPage.tsx   全屏设置：14 分区 + schema 驱动参数 + 三层记忆 + 权限预设
+    SettingsPage.tsx   全屏设置：15 分区 + schema 驱动参数 + 三层记忆 + 权限预设
     zcode/             从 ZCode 逐字复制的 ai-elements 与 ui 原语 + shims
     SubagentPanel.tsx  子智能体面板（data-subagent 快照 → 步骤 + 报告）
+    AgentsSection.tsx  自定义子智能体：清单 + 表单（提示词/工具/模型/步数/颜色/作用域）
+    ChatOutline.tsx    右缘对话历史标尺（悬停展开成可点的轮次列表）
   THIRD_PARTY_NOTICES.md  开源组件版权声明
 desktop/           Electron 壳：拉起本地内核 + 打包配置 + PyInstaller 脚本
 tests/
@@ -175,8 +177,11 @@ workspace/          默认工作区（分组目录建在它下面）
     模型看到真实参数。工具异步连上后 MCP generation 自增 → agent 按指纹自动重建；MCP 工具
     默认风险 2（每次审批），配置里可写 `"risk": 1`。同步 LangGraph ↔ 异步 MCP 用一条常驻
     事件循环线程桥接，调用超时即取消。
-15. **子智能体（`app/subagent.py`）**：`task` 工具把独立任务整体交给子代理（general-purpose
-    全工具 / explore 只读，都拿不到 task 本身，防递归），独立 thread 落同一个 checkpointer，
+15. **子智能体（`app/subagent.py` + `app/agents_store.py`）**：代理定义是
+    `data/agents/*.md` 或 `<分组>/.c4e/agents/*.md`（frontmatter 字段对齐 ZCode 的
+    `subagent-profile-parser`：name/description/tools/disallowedTools/model/maxTurns/color，
+    正文是系统提示词），设置页「子智能体」直接增删改，也可以拿编辑器改文件。`task` 工具把
+    独立任务整体交给子代理（内置 general-purpose 全工具 / explore 只读，都拿不到 task 本身，防递归），独立 thread 落同一个 checkpointer，
     只把最终报告回给主对话；子代理的每次工具调用同样过权限守卫。执行期间的实时轨迹通过
     AI SDK 自定义 data part（`data-subagent`，同一 id 反复发全量快照）推进 SSE，前端
     `SubagentPanel` 渲染步骤与报告；事件日志新增 `part/data`，刷新后面板从日志重建。
@@ -232,7 +237,8 @@ workspace/          默认工作区（分组目录建在它下面）
 已落地：21 个工具 + 意图化工具卡（含 todo_write 任务清单、files_glob、read_image 图片 OCR、后台任务三件套 job_list/output/kill、shell_run 后台参数）、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
 产物双源、三层记忆与全参数上下文配置、权限三档 + 审批 + 审计、命令执行与拒绝列表、
 联网搜索（带来源）与安全抓取、全局搜索、定时任务、MCP 客户端（stdio/HTTP + 审批）、
-子智能体（task 工具 + 实时面板）、富文本渲染与文件预览、消息复制/编辑/重新生成、消息排队（busy 时提交自动补发）、文件上传（composer 回形针 → @路径引用）、
+子智能体（task 工具 + 实时面板 + 自定义代理清单：提示词/工具白名单与排除/模型/步数/颜色/用户级与分组级作用域）、
+新建任务草稿页（C4E 欢迎页 + 落点分组药丸，发首条消息才落会话）、右缘对话历史标尺、富文本渲染与文件预览、消息复制/编辑/重新生成、消息排队（busy 时提交自动补发）、文件上传（composer 回形针 → @路径引用）、
 检查点/回滚（每轮前 zip 快照 + 消息与文件同刀还原）、Skills（工作区+全局两作用域，metadata 进 prompt + load_skill 按需加载）、
 Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测提示、Hooks（五事件 + 两层配置 + 项目 hook 信任审批）、
 多模态图片输入（magic bytes 校验 + 落盘引用 + 唯一 adapter + 非视觉降级）、
@@ -246,7 +252,7 @@ Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 85 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 91 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 

@@ -10,7 +10,6 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GroupMeta, SessionMeta } from "./useSessions";
-import MemoryQuick from "./MemoryQuick";
 
 type Props = {
   sessions: SessionMeta[];
@@ -35,10 +34,8 @@ type Props = {
   onOpenSettings: (section?: string) => void;
   onOpenPlugins: () => void;
   onOpenSearch: () => void;
-  /** 记忆快速面板的保存提示（复用工作台的 toast） */
-  onToast: (msg: string) => void;
-  /** 当前任务的分组 id：记忆面板的「组内」层按它取 */
-  activeGroupId?: string | null;
+  /** 三层记忆：打开右侧面板的「记忆」页（2026-12-01 用户要求挪到右侧栏） */
+  onOpenMemory: () => void;
   /** 连不上后端：给出可操作提示而不是"还没有任务" */
   offline?: boolean;
   onRetry?: () => void;
@@ -92,7 +89,7 @@ export default function Sidebar({
   sessions, archived, groups, activeId, timeLabel, onActivate, onNewTask,
   onNewTaskInGroup, onRename, onPin, onArchive, onRestore, onDelete,
   onGroupOpenFolder, onGroupRename, onGroupPin, onGroupRemove, onMoveTask,
-  onOpenSettings, onOpenPlugins, onOpenSearch, onToast, activeGroupId,
+  onOpenSettings, onOpenPlugins, onOpenSearch, onOpenMemory,
   offline, onRetry, ready,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -104,7 +101,6 @@ export default function Sidebar({
   const [menu, setMenu] = useState<MenuState>(null);
   const [archOpen, setArchOpen] = useState(false);
   const [orphanOpen, setOrphanOpen] = useState(true);
-  const [memoryOpen, setMemoryOpen] = useState(false);
   const [dragOver, setDragOver] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -338,24 +334,14 @@ export default function Sidebar({
           <span>插件与 MCP</span>
         </button>
         <button
-          className={`q-row${memoryOpen ? " on" : ""}`}
-          onClick={() => setMemoryOpen((v) => !v)}
-          title="三层记忆：全局 / 组内 / 会话，直接在这里读写"
+          className="q-row"
+          onClick={onOpenMemory}
+          title="三层记忆：全局 / 组内 / 会话，在右侧面板读写"
         >
           <span className="q-ico">{ICON.layers}</span>
           <span>记忆</span>
-          {memoryOpen && <kbd>收起</kbd>}
         </button>
       </div>
-
-      {memoryOpen && (
-        <MemoryQuick
-          activeId={activeId}
-          groupId={activeGroupId}
-          onOpenSettings={() => onOpenSettings("memory")}
-          onToast={onToast}
-        />
-      )}
 
       <div className="sb-scroll">
         {offline && sessions.length === 0 && (
@@ -369,7 +355,7 @@ export default function Sidebar({
         {!offline && sessions.length === 0 && archived.length === 0 && (
           <div className="sb-empty">
             还没有任务
-            <button className="sb-empty-btn" onClick={onNewTask}>新建第一个分组</button>
+            <button className="sb-empty-btn" onClick={onNewTask}>新建任务</button>
           </div>
         )}
 

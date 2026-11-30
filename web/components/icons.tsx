@@ -16,9 +16,9 @@ import type { ReactNode } from "react";
 export type IconName =
   | "sliders" | "theme" | "cpu" | "keyboard" | "sparkle" | "wrench"
   | "layers" | "frame" | "shield" | "globe" | "link" | "chart"
-  | "chevronDown" | "chevronRight" | "terminal" | "diff" | "search"
+  | "chevronDown" | "chevronRight" | "chevronLeft" | "terminal" | "diff" | "search"
   | "file" | "dot" | "folder" | "close" | "copy" | "check"
-  | "listTodo" | "paperclip" | "image";
+  | "listTodo" | "paperclip" | "image" | "at" | "history" | "arrowDown";
 
 const PATHS: Record<IconName, ReactNode> = {
   // 常规设置：三条带滑块的横线
@@ -111,6 +111,7 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   chevronDown: <path d="M6 9.5l6 6 6-6" />,
   chevronRight: <path d="M9.5 6l6 6-6 6" />,
+  chevronLeft: <path d="M14.5 6l-6 6 6 6" />,
   // 终端
   terminal: (
     <>
@@ -176,6 +177,22 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M4 17l4.5-4.5 3 3 3.5-3.5L20 17" />
     </>
   ),
+  // 引用工作区文件：@（输入框左侧那颗药丸，之前渲染成空白圆角块）
+  at: (
+    <>
+      <circle cx="12" cy="12" r="3.6" />
+      <path d="M15.6 12v1.4a2.6 2.6 0 0 0 5.2 0V12a8.8 8.8 0 1 0-3.3 6.9" />
+    </>
+  ),
+  // 对话历史：时钟 + 回卷箭头
+  history: (
+    <>
+      <path d="M3.5 12a8.5 8.5 0 1 0 2.6-6.1" />
+      <path d="M3.5 4.5v4.2h4.2" />
+      <path d="M12 8v4.4l3 1.8" />
+    </>
+  ),
+  arrowDown: <path d="M12 5v14M6 13l6 6 6-6" />,
 };
 
 export function Icon({

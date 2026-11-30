@@ -7,10 +7,11 @@ import type { ContextInfo, HooksState, McpState, MemoryData, MemoryLayer, ParamS
 import type { GroupMeta, SessionMeta } from "./useSessions";
 import { Icon, type IconName } from "./icons";
 import AutomationsSection from "./AutomationPage";
+import AgentsSection from "./AgentsSection";
 
 export type SettingsSection =
   | "general" | "appearance" | "models" | "shortcuts"
-  | "personalization" | "behavior" | "memory" | "context" | "permissions" | "web"
+  | "personalization" | "behavior" | "subagents" | "memory" | "context" | "permissions" | "web"
   | "automations" | "mcp" | "hooks" | "usage";
 
 type Item = {
@@ -29,6 +30,7 @@ export const SETTINGS_ITEMS: Item[] = [
 
   { id: "personalization", label: "个性化", icon: "sparkle", desc: "助手风格与自定义指令", group: "Agent 能力" },
   { id: "behavior", label: "行为与工具", icon: "wrench", desc: "工具策略、提问与思考展示", group: "Agent 能力" },
+  { id: "subagents", label: "子智能体", icon: "sparkle", desc: "代理清单：提示词、工具边界、模型与步数上限", group: "Agent 能力" },
   { id: "memory", label: "记忆", icon: "layers", desc: "全局 / 组内 / 单次对话三层记忆，可读可改", group: "Agent 能力" },
   { id: "context", label: "上下文与压缩", icon: "frame", desc: "窗口预算、压缩方式、大结果落盘", group: "Agent 能力" },
   { id: "permissions", label: "权限与沙箱", icon: "shield", desc: "只读 / 工作区写入 / 完全访问，审批与命令拒绝列表", group: "Agent 能力" },
@@ -100,6 +102,12 @@ export default function SettingsPage({
   const [q, setQ] = useState("");
   const [recent, setRecent] = useState<SettingsSection[]>([]);
   const contentRef = useRef<HTMLDivElement>(null);
+
+  /** 子智能体"项目级"作用域落在哪个分组：优先当前会话的分组 */
+  const currentGroupId = useMemo(
+    () => sessions.find((x) => x.id === activeSessionId)?.groupId || groups[0]?.id || "",
+    [sessions, activeSessionId, groups],
+  );
 
   // 运行时参数（记忆/上下文/模型）：唯一真相在服务端，schema 驱动渲染
   const [schema, setSchema] = useState<ParamSpec[]>([]);
@@ -813,7 +821,12 @@ export default function SettingsPage({
                   </button>
                 </Row>
               </Card>
-              <Card title="子智能体">
+            </>
+          )}
+
+          {section === "subagents" && (
+            <>
+              <Card title="调度开关">
                 <ParamRows
                   items={schema.filter((i) => i.group === "subagents")}
                   values={params}
@@ -822,6 +835,13 @@ export default function SettingsPage({
                 <div className="mem-hint">
                   关闭后模型不再拿到 task 工具，正在生成的这一轮不受影响。
                 </div>
+              </Card>
+              <Card title="代理清单">
+                <AgentsSection
+                  groupId={currentGroupId}
+                  groupName={groups.find((g) => g.id === currentGroupId)?.name}
+                  onToast={onToast}
+                />
               </Card>
             </>
           )}

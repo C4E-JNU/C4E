@@ -7,9 +7,10 @@
 - 协议侧：AI SDK UI Message Stream 的自定义 data part 是官方的"进度通道"，
   同一个 id 反复发全量快照，前端拿到的永远是最新一份——不需要自己造增量协议。
 
-两种子代理（对齐 Claude Code 的最小集合）：
-- general-purpose：全部工具（除 task）。适合"需要自己动手改文件/跑命令"的任务。
-- explore：只读工具子集。适合"查资料、读代码、汇总信息"，不会动用户的文件。
+代理清单不再写死在这里：`app/agents_store.py` 从 markdown（frontmatter）里读，
+内置两种（general-purpose 全工具 / explore 只读）只是兜底，用户可以在设置页里
+新建任意多个，字段对齐 ZCode 的 agent profile。task 工具的系统说明由
+`make_task_tool()` 在每次构建内核时按当前清单生成，所以新建的代理模型立刻知道。
 
 事件外发的坑（实测）：
 - 工具在 pump 线程里执行， pump 线程的 ContextVar 在工具里可见（tools.py 的
@@ -29,15 +30,23 @@ from langchain_core.messages import HumanMessage
 from langchain_core.tools import InjectedToolCallId, tool
 from typing_extensions import Annotated
 
+from . import agents_store
+
 # 泵线程在启动 agent.stream 之前 set；task 工具运行时读取并调用。
 # 没有它（自动化调度、测试）子代理照跑，只是面板看不到 live 步骤。
 _EMIT: ContextVar[Callable[[str], None] | None] = ContextVar("subagent_emit", default=None)
 
-# 子代理步数上限：LangGraph 每"思考+调工具"算 2 步，默认 25 太容易撞顶
-_RECURSION_LIMIT = 100
-
 # 单条文本步骤在面板里保留的字符数：面板是给人扫一眼的，不是日志
 _TEXT_STEP_LIMIT = 2000
+
+# 描述文案用：内置两种的短标签（前端卡片头部也用它）
+SUBAGENT_TYPES: dict[str, dict[str, Any]] = {
+    name: {"desc": spec["description"], "tools": spec["tools"]}
+    for name, spec in agents_store.BUILTIN.items()
+}
+
+READ_ONLY = agents_store.READ_ONLY
+
 
 
 def set_emitter(fn: Callable[[str], None] | None):
@@ -60,52 +69,50 @@ def _emit(frame: dict[str, Any]) -> None:
         pass
 
 
-# ---- 两种子代理的工具集 ----
+# ---- 代理清单与工具集 ----
 
-READ_ONLY = ["calculator", "files_read", "files_list", "search_grep", "web_search", "web_fetch"]
+def _profile(kind: str) -> dict[str, Any]:
+    """按当前工作目录解析代理：项目级 > 用户级 > 内置。
 
-SUBAGENT_TYPES: dict[str, dict[str, str]] = {
-    "general-purpose": {
-        "desc": "全能子代理：可以读写文件、执行命令、搜索网页",
-        "tools": "*",
-    },
-    "explore": {
-        "desc": "只读子代理：只能读文件、搜索，不能修改任何东西",
-        "tools": "ro",
-    },
-}
+    子代理在 pump 线程里跑，cwd 已经由 paths.use_workspace 切到分组目录，
+    所以同一个内核在不同任务里能看到各自分组的 `.c4e/agents`。
+    """
+    from . import paths
+
+    try:
+        return agents_store.resolve(kind, str(paths.current_cwd()))
+    except agents_store.AgentError:
+        return agents_store._builtin("general-purpose")
 
 
-def _sub_tools(kind: str) -> list:
+def _sub_tools(kind: str | dict[str, Any]) -> list:
+    """工具边界由 profile 的 tools/disallowedTools 决定，不是写死的两档。
+
+    - tools: "*" → 全部工具，唯独没有 task 自己（Claude Code 同规则，防递归），
+      也没有计划模式工具：计划是主对话与用户之间的约定，子代理不该碰。
+    - tools: [名字…] → 白名单；空列表 = 一个工具都不给（纯推理代理）。
+    """
     from . import mcp_tools
     from .tools import TOOLS
 
-    spec = SUBAGENT_TYPES.get(kind) or SUBAGENT_TYPES["general-purpose"]
-    if spec["tools"] == "ro":
-        return [t for t in TOOLS if t.name in READ_ONLY]
-    # general-purpose 拿全部工具，唯独没有 task 自己（Claude Code 同规则，防递归）
-    # 也没有计划模式工具：计划是主对话与用户之间的约定，子代理不该碰
-    return [
-        t for t in [*TOOLS, *mcp_tools.build_mcp_tools()]
-        if t.name not in ("enter_plan_mode", "exit_plan_mode")
-    ]
+    spec = _profile(kind) if isinstance(kind, str) else kind
+    deny = set(spec.get("disallowedTools") or []) | {"task", "enter_plan_mode", "exit_plan_mode"}
+    pool = [*TOOLS, *mcp_tools.build_mcp_tools()]
+    allowed = spec.get("tools")
+    if allowed == "*" or allowed is None:
+        return [t for t in pool if t.name not in deny]
+    names = set(allowed)
+    return [t for t in pool if t.name in names and t.name not in deny]
 
 
-@tool
-def task(
+def _run_task(
     description: str,
     prompt: str,
     subagent_type: str = "general-purpose",
-    tool_call_id: Annotated[str, InjectedToolCallId] = "",
+    tool_call_id: str = "",
 ) -> str:
-    """派出一个子智能体去独立完成一项任务，只把最终报告带回主对话。
-
-    适合可以整体交出去的独立工作：大范围检索与汇总、多文件排查、
-    一段需要反复试错的探索。description 用一句话说明要做什么（显示在面板上），
-    prompt 是给子智能体的完整指令，要自包含——它看不到当前的对话历史。
-    subagent_type：general-purpose（可改文件跑命令）或 explore（只读）。
-    """
-    kind = subagent_type if subagent_type in SUBAGENT_TYPES else "general-purpose"
+    spec = _profile(subagent_type)
+    kind = spec["name"]
     cfg = _values()
     steps: list[dict[str, Any]] = []
     report = ""
@@ -119,6 +126,7 @@ def task(
             "data": {
                 "status": status,
                 "type": kind,
+                "color": spec.get("color") or "blue",
                 "desc": description,
                 "steps": steps,
                 "report": report,
@@ -131,13 +139,13 @@ def task(
     try:
         from .agent import build_subagent
 
-        agent = build_subagent(cfg, kind)
+        agent = build_subagent(cfg, spec)
         # 独立 thread：子代理的对话不进主对话的 checkpointer 线程，
         # 但仍落在同一个 SQLite 里，重启后可查（主流：子代理轨迹可追溯）。
         session = _current_session()
         config = {
             "configurable": {"thread_id": f"{session or 'anon'}:sub:{(tool_call_id or 'task')[:12]}"},
-            "recursion_limit": _RECURSION_LIMIT,
+            "recursion_limit": int(spec.get("maxTurns") or 100),
         }
 
         pending_text: dict[str, Any] | None = None
@@ -216,6 +224,43 @@ def task(
     flush_text()
     snapshot("done")
     return report
+
+
+def _task_doc(profs: dict[str, dict[str, Any]]) -> str:
+    lines = "\n".join(f"    - {name}：{p['description']}" for name, p in profs.items())
+    return (
+        "派出一个子智能体去独立完成一项任务，只把最终报告带回主对话。\n\n"
+        "    适合可以整体交出去的独立工作：大范围检索与汇总、多文件排查、\n"
+        "    一段需要反复试错的探索。description 用一句话说明要做什么（显示在面板上），\n"
+        "    prompt 是给子智能体的完整指令，要自包含——它看不到当前的对话历史。\n"
+        "    subagent_type 从当前可用的代理里选（默认 general-purpose）：\n"
+        f"{lines}\n"
+    )
+
+
+def make_task_tool():
+    """按当前代理清单生成 task 工具。
+
+    为什么不是模块级单例：工具说明里要列出"当前有哪些代理"，用户新建一个
+    子智能体后模型必须立刻知道；内核按配置指纹重建时这里会重新生成。
+    """
+    profs = agents_store.all_profiles()
+
+    def _task(
+        description: str,
+        prompt: str,
+        subagent_type: str = "general-purpose",
+        tool_call_id: Annotated[str, InjectedToolCallId] = "",
+    ) -> str:
+        return _run_task(description, prompt, subagent_type, tool_call_id)
+
+    _task.__name__ = "task"
+    _task.__doc__ = _task_doc(profs)
+    return tool(_task)
+
+
+# 兼容旧引用（工具注册表、测试）：行为与内核里那一份完全相同，只是说明是导入时的快照
+task = make_task_tool()
 
 
 def _brief_args(args: dict[str, Any]) -> str:

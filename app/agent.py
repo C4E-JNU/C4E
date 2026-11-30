@@ -34,7 +34,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_deepseek import ChatDeepSeek
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from . import checkpoints, events, hooks, mcp, media, memory, permissions, plan, settings_store, skills
+from . import agents_store, checkpoints, events, hooks, mcp, media, memory, permissions, plan, settings_store, skills
 from .config import settings
 from .mcp_tools import build_mcp_tools
 from .tools import TOOLS
@@ -172,7 +172,8 @@ def build_agent(cfg: dict | None = None):
     tools: list = [*TOOLS, *build_mcp_tools()]  # MCP 工具平铺进来，对模型就是原生工具
     if cfg.get("agent.subagents", True):
         from . import subagent
-        tools.append(subagent.task)
+        # 每次构建都按当前代理清单生成：新建/改名的子智能体立刻进模型的任务说明
+        tools.append(subagent.make_task_tool())
     return create_agent(
         model=_build_model(cfg),
         tools=tools,
@@ -181,8 +182,10 @@ def build_agent(cfg: dict | None = None):
     )
 
 
-def build_subagent(cfg: dict, kind: str = "general-purpose"):
-    """编译一个子代理：同模型、受限工具集、精简中间件。
+def build_subagent(cfg: dict, kind: str | dict = "general-purpose"):
+    """编译一个子代理：受限工具集、精简中间件。
+
+    kind 可以是代理名字（按当前 cwd 解析）或已经解析好的 profile dict。
 
     与主对话的差异（对齐 Claude Code 的 Task）：
     - 没有 task 工具本身：子代理不能再派子代理，防递归（主流硬规则）
@@ -190,23 +193,28 @@ def build_subagent(cfg: dict, kind: str = "general-purpose"):
     - 权限守卫原样保留：子代理的每次工具调用一样要过审批，不能因为"看不见"
       就绕过权限——否则权限面板对子代理就是摆设
     - checkpointer 复用主对话那个实例：状态按 thread_id 隔离，连接不翻倍
+    - 模型/步数/提示词都来自 profile：自定义代理与内置走同一条构建路径
     """
-    from . import subagent
+    from . import agents_store, subagent
     from .permissions import build_guard
+
+    spec = kind if isinstance(kind, dict) else subagent._profile(str(kind))
+    # 自定义提示词替换默认能力边界说明；为空就退回内置那两句
+    boundary = spec.get("prompt") or f"你的能力边界：{spec.get('description') or ''}。"
+    sub_cfg = {**cfg, "model.name": spec["model"]} if spec.get("model") else cfg
 
     @dynamic_prompt
     def _sub_prompt(request) -> str:  # noqa: ARG001
-        spec = subagent.SUBAGENT_TYPES.get(kind) or subagent.SUBAGENT_TYPES["general-purpose"]
         return (
             f"{settings.system_prompt}\n\n"
             "你是被主智能体派出的子智能体。主智能体看不到你的过程，只能看到你最后"
-            "给出的报告：把结论、依据和涉及的文件路径写清楚，不要寒暄，不要反问。"
-            f"你的能力边界：{spec['desc']}。"
+            "给出的报告：把结论、依据和涉及的文件路径写清楚，不要寒暄，不要反问。\n"
+            f"{boundary}"
         )
 
     return create_agent(
-        model=_build_model(cfg),
-        tools=subagent._sub_tools(kind),
+        model=_build_model(sub_cfg),
+        tools=subagent._sub_tools(spec),
         middleware=[build_guard(), _sub_prompt],
         checkpointer=checkpointer(),
     )
@@ -215,7 +223,11 @@ def build_subagent(cfg: dict, kind: str = "general-purpose"):
 def get_agent():
     """当前参数对应的 agent；参数变了自动重建，没变直接复用。"""
     # MCP 工具是异步连上来的：把 generation 并进指纹，工具到位后这里会重建一次
-    fp = f"{settings_store.fingerprint()}|mcp:{mcp.manager.generation()}"
+    fp = (
+        f"{settings_store.fingerprint()}"
+        f"|agents:{agents_store.revision()}"
+        f"|mcp:{mcp.manager.generation()}"
+    )
     agent = _CACHE["agent"]
     if agent is not None and _CACHE["fingerprint"] == fp:
         return agent

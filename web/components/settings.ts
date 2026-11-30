@@ -18,7 +18,8 @@ export type Settings = {
 
 const KEY = "c4e.settings.v1";
 export const DEFAULT_SETTINGS: Settings = {
-  theme: "light", fontScale: 1, model: "deepseek-chat", permission: "full",
+  // model 只留着兼容旧的 localStorage 结构，界面不再用它（真状态在 /api/status）
+  theme: "light", fontScale: 1, model: "", permission: "full",
 };
 
 export function loadSettings(): Settings {

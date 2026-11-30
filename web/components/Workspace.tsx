@@ -6,11 +6,12 @@ import { API_BASE, API_URL } from "./api";
 import type { ContextInfo, ToolSpec } from "./api";
 import Sidebar from "./Sidebar";
 import ChatView from "./ChatView";
-import TracePanel from "./TracePanel";
+import TracePanel, { type SideTab } from "./TracePanel";
 import FileModal from "./FileModal";
 import SettingsPage from "./SettingsPage";
 import SearchPalette from "./SearchPalette";
-import NewTaskDialog from "./NewTaskDialog";
+import DraftGroupPicker from "./DraftGroupPicker";
+import MemoryQuick from "./MemoryQuick";
 import { loadSettings } from "./settings";
 import { useSessions } from "./useSessions";
 import type { GroupMeta } from "./useSessions";
@@ -37,15 +38,21 @@ const HEAD_ICON = {
   gear: S("M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM19.4 13a7.6 7.6 0 0 0 0-2l2-1.5-2-3.4-2.4.9a7.7 7.7 0 0 0-1.7-1L15 3h-4l-.3 2.5a7.7 7.7 0 0 0-1.7 1L6.6 5.6l-2 3.4L6.6 11a7.6 7.6 0 0 0 0 2l-2 1.5 2 3.4 2.4-.9c.5.4 1.1.8 1.7 1L11 21h4l.3-2.5c.6-.2 1.2-.6 1.7-1l2.4.9 2-3.4Z"),
 };
 
-/** 工作台：264px 侧栏（分组树）+ 主区（头部 / 对话 / 产物面板 / 终端） */
+/** 工作台：264px 侧栏（分组树）+ 主区（头部 / 对话 / 右侧面板） */
 export default function Workspace() {
   const [openFile, setOpenFile] = useState<{ path: string; root: string } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<string | undefined>();
   const [collapsed, setCollapsed] = useState(false);
   const [sidePaneOpen, setSidePaneOpen] = useState(true);
+  const [sideTab, setSideTab] = useState<SideTab>("产物");
   const [searchOpen, setSearchOpen] = useState(false);
-  const [newTaskOpen, setNewTaskOpen] = useState(false);
+  /** 草稿页选中的落点分组：只记意图，首条消息才落会话 */
+  const [draftGroupId, setDraftGroupId] = useState<string | null>(null);
+  /** 建会话后要自动发出的首条消息（草稿 → 会话的交接） */
+  const [pendingPrompt, setPendingPrompt] = useState<string | null>(null);
+  /** 草稿页选的权限预设：建会话后写进会话策略 */
+  const [draftPerm, setDraftPerm] = useState<{ mode: "read-only" | "workspace-write" | "danger-full-access"; approval: "ask" | "never" } | null>(null);
   const [toast, setToast] = useState("");
   const [status, setStatus] = useState<Status>({});
   const [history, setHistory] = useState<{ id: string; messages: UIMessage[] } | null>(null);
@@ -57,10 +64,23 @@ export default function Workspace() {
   const [histVersion, setHistVersion] = useState(0);
 
   const {
-    sessions, archived, groups, root, activeId, activeSession, activeGroup,
-    create, createGroup, updateGroup, removeGroup, activate, rename, pin,
+    sessions, archived, groups, root, activeId, activeSession, activeGroup, ready,
+    create, createGroup, updateGroup, removeGroup, activate, clearActive, rename, pin,
     archive, remove, restore, touch, refresh, timeLabel, moveToGroup, offline,
   } = useSessions();
+
+  const defaultGroupId = useMemo(
+    () => groups.find((g) => g.name === "默认分组")?.id ?? groups[0]?.id ?? null,
+    [groups],
+  );
+  // 第一次拿到分组列表时把默认值填上（用户随后手动选的不会被覆盖）
+  useEffect(() => {
+    if (!draftGroupId && defaultGroupId) setDraftGroupId(defaultGroupId);
+  }, [defaultGroupId, draftGroupId]);
+
+  const draftGroup = groups.find((g) => g.id === draftGroupId) || null;
+  /** 没有活动任务就是"草稿页"：直接给欢迎页，不再要求先选分组 */
+  const draftMode = !activeId;
 
   // 全局快捷键必须注册在这里而不是 Sidebar：侧栏收起时 Sidebar 会被卸载，
   // 之前 Ctrl+N / Ctrl+K 会跟着失效（用户收起侧栏后快捷键全部没反应的根因）。
@@ -68,17 +88,17 @@ export default function Workspace() {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
         e.preventDefault();
-        setSearchOpen(false);
-        setNewTaskOpen(true);
+        startNewTask();
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setNewTaskOpen(false);
         setSearchOpen(true);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
+    // startNewTask 只读 ref 级状态，不需要重挂监听
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -161,12 +181,48 @@ export default function Workspace() {
     showToast("已同步服务端进度");
   }
 
+  /**
+   * 新建任务 = 回到草稿页（主流：WorkBuddy / Cursor 点"新对话"就是一块空白画布）。
+   *
+   * 刻意不做的事：不建会话、不弹"先选分组"的模态框、不写空会话记录。
+   * 会话在首条消息发出时才落盘（createFromDraft），所以侧栏不会堆一串空任务。
+   * 同时收起两侧栏，把注意力留给输入框；分组用顶栏那颗药丸换。
+   */
+  function startNewTask(groupId?: string) {
+    setDraftGroupId(groupId || draftGroupId || defaultGroupId);
+    setPendingPrompt(null);
+    clearActive();
+    setCollapsed(true);
+    setSidePaneOpen(false);
+    setSearchOpen(false);
+  }
+
+  /** 首条消息：先建会话（落进选中的分组），再把原文交给 ChatView 自动发送 */
+  async function createFromDraft(text: string) {
+    const gid = draftGroupId || defaultGroupId || "";
+    try {
+      const id = await create(gid, text.slice(0, 40));
+      setPendingPrompt(text);
+      if (draftPerm) {
+        // 草稿页选过权限：会话一建好就把选择落到会话策略，否则那颗药丸白点了
+        await fetch(API_URL.permissionsSave, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ sessionId: id, ...draftPerm }),
+        }).catch(() => {});
+      }
+    } catch (e) {
+      showToast(`新建任务失败：${(e as Error).message}`);
+    }
+  }
+
   const title = activeSession?.title || "新任务";
-  /** 文件面板的取数根：当前任务所属分组的目录；没有任务时回落默认分组，
+  /** 文件面板的取数根：当前任务所属分组的目录；草稿页用选中的分组，
    *  不再暴露 workspace 根——根是所有分组的父目录，会看到别的分组的文件 */
-  const fileRoot = activeGroup?.path
+  const fileRoot = activeGroup?.path || draftGroup?.path
     || groups.find((g) => g.name === "默认分组")?.path
     || root;
+  const memoryGroupId = activeGroup?.id || draftGroupId;
 
   /** 头部只放分组名（完整路径在产物面板顶部和 tooltip 里），避免顶栏被长路径挤满 */
   const projectLabel = useMemo(() => {
@@ -182,6 +238,12 @@ export default function Workspace() {
   function openSettings(section?: string) {
     setSettingsSection(section);
     setSettingsOpen(true);
+  }
+
+  /** 左侧「记忆」入口：把右侧面板打开并切到记忆页（记忆已从左侧挪走） */
+  function openMemory() {
+    setSidePaneOpen(true);
+    setSideTab("记忆");
   }
 
   async function openGroupFolder(g: GroupMeta) {
@@ -207,12 +269,16 @@ export default function Workspace() {
 
   return (
     <div className={`app-shell${collapsed ? " rail-collapsed" : ""}`}>
+      {/* 侧栏折叠按钮：之前用的是 ⟨ ⟩ 排版符号，16px 下细得像一道划痕，
+          用户反馈"左上角堆着个看不懂的东西"。换成统一 Icon + 悬停底色，
+          形状与右侧面板按钮一致，一眼能看出是"把栏收起来/放出来" */}
       <button
         className={`rail-toggle${collapsed ? " collapsed" : ""}`}
         onClick={() => setCollapsed((v) => !v)}
         title={collapsed ? "展开侧栏" : "收起侧栏"}
+        aria-label={collapsed ? "展开侧栏" : "收起侧栏"}
       >
-        <span>{collapsed ? "⟩" : "⟨"}</span>
+        <Icon name={collapsed ? "chevronRight" : "chevronLeft"} size={15} />
       </button>
 
       {!collapsed && (
@@ -223,8 +289,8 @@ export default function Workspace() {
           activeId={activeId}
           timeLabel={timeLabel}
           onActivate={activate}
-          onNewTask={() => setNewTaskOpen(true)}
-          onNewTaskInGroup={(groupId) => { void create(groupId).catch(() => setNewTaskOpen(true)); }}
+          onNewTask={() => startNewTask()}
+          onNewTaskInGroup={(groupId) => startNewTask(groupId)}
           onRename={rename}
           onPin={pin}
           onArchive={async (id, value) => {
@@ -263,11 +329,10 @@ export default function Workspace() {
           onOpenSettings={openSettings}
           onOpenPlugins={() => openSettings("mcp")}
           onOpenSearch={() => setSearchOpen(true)}
-          onToast={showToast}
-          activeGroupId={activeGroup?.id || null}
+          onOpenMemory={openMemory}
           offline={offline}
           onRetry={() => { void refresh().catch(() => {}); }}
-          ready={Boolean(status.ready)}
+          ready={ready}
         />
       )}
 
@@ -275,10 +340,20 @@ export default function Workspace() {
         <header className="ws-header">
           <div className="ws-head-left">
             <h1 title={title}>{title}</h1>
-            <span className={`ws-project${activeGroup ? "" : " muted"}`} title={activeGroup?.path}>
-              {activeGroup && <Icon name="folder" size={12} />}
-              {projectLabel}
-            </span>
+            {draftMode ? (
+              <DraftGroupPicker
+                groups={groups}
+                value={draftGroupId}
+                onChange={setDraftGroupId}
+                onCreate={createGroup}
+                onToast={showToast}
+              />
+            ) : (
+              <span className={`ws-project${activeGroup ? "" : " muted"}`} title={activeGroup?.path}>
+                {activeGroup && <Icon name="folder" size={12} />}
+                {projectLabel}
+              </span>
+            )}
           </div>
           <div className="ws-head-right">
             <button className="icon-btn" title="搜索（Ctrl+K）" onClick={() => setSearchOpen(true)}>
@@ -286,7 +361,7 @@ export default function Workspace() {
             </button>
             <button
               className={`icon-btn panel-btn${sidePaneOpen ? " on" : ""}`}
-              title={sidePaneOpen ? "收起产物面板" : "展开产物面板"}
+              title={sidePaneOpen ? "收起右侧面板" : "展开右侧面板（产物 / 文件 / 记忆）"}
               onClick={() => setSidePaneOpen((v) => !v)}
             >
               {HEAD_ICON.panel}
@@ -299,12 +374,16 @@ export default function Workspace() {
 
         <div className="content-split">
           <div className="conv-pane">
-            {activeId && history?.id === activeId ? (
+            {!ready ? (
+              <div className="conv-loading" />
+            ) : activeId && history?.id === activeId ? (
               <ChatView
                 key={`${activeId}-${histVersion}`}
                 id={activeId}
                 model={status.model}
                 initialMessages={history.messages}
+                initialPrompt={pendingPrompt ?? undefined}
+                onPromptConsumed={() => setPendingPrompt(null)}
                 toolSpecs={toolSpecs}
                 context={ctxInfo}
                 onOpenFile={(path) => setOpenFile({ path, root: fileRoot })}
@@ -321,21 +400,40 @@ export default function Workspace() {
             ) : activeId ? (
               <div className="conv-loading" />
             ) : (
-              <div className="conv-standby">
-                <img src="/c4e-logo-tight.png?v=2" alt="C4E" />
-                <p>没有进行中的任务。新建任务时先给分组起名，产出文件会落在这个分组的文件夹里。</p>
-                <button className="zc-btn primary" onClick={() => setNewTaskOpen(true)}>新建任务</button>
-              </div>
+              <ChatView
+                key="draft"
+                id=""
+                draft
+                onDraftSend={createFromDraft}
+                onDraftPerm={(mode, approval) => setDraftPerm({ mode, approval })}
+                model={status.model}
+                initialMessages={[]}
+                toolSpecs={toolSpecs}
+                context={null}
+                onOpenContext={() => openSettings("context")}
+                onOpenFile={(path) => setOpenFile({ path, root: fileRoot })}
+                fileRoot={fileRoot}
+              />
             )}
           </div>
 
           {sidePaneOpen && (
             <aside className="side-pane">
               <TracePanel
-                sessionId={activeId}
+                sessionId={activeId || undefined}
                 root={fileRoot}
                 refreshKey={paneRefresh}
+                tab={sideTab}
+                onTab={setSideTab}
                 onOpenFile={(path) => setOpenFile({ path, root: fileRoot })}
+                memory={
+                  <MemoryQuick
+                    activeId={activeId}
+                    groupId={memoryGroupId}
+                    onOpenSettings={() => openSettings("memory")}
+                    onToast={showToast}
+                  />
+                }
               />
             </aside>
           )}
@@ -347,14 +445,6 @@ export default function Workspace() {
         root={openFile?.root}
         onClose={() => setOpenFile(null)}
       />
-      <NewTaskDialog
-        open={newTaskOpen}
-        root={root}
-        groups={groups}
-        onClose={() => setNewTaskOpen(false)}
-        onCreateGroup={createGroup}
-        onCreateSession={(groupId) => create(groupId)}
-      />
       <SearchPalette
         open={searchOpen}
         sessions={sessions}
@@ -364,7 +454,7 @@ export default function Workspace() {
         onClose={() => setSearchOpen(false)}
         onPick={(id) => { activate(id); setSearchOpen(false); }}
         onOpenFile={(path, root) => { setOpenFile({ path, root }); setSearchOpen(false); }}
-        onNew={() => { setSearchOpen(false); setNewTaskOpen(true); }}
+        onNew={() => startNewTask()}
       />
       <SettingsPage
         open={settingsOpen}

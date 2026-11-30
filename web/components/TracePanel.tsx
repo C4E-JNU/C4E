@@ -5,6 +5,8 @@ import { API_URL } from "./api";
 import type { FileNode } from "./types";
 import { Icon } from "./icons";
 
+export type SideTab = "产物" | "文件" | "记忆";
+
 type Props = {
   onOpenFile: (path: string) => void;
   /** 会话 id：产出物按会话取（present 声明 + 轮次 diff），不是按 mtime 猜 */
@@ -13,6 +15,11 @@ type Props = {
   root?: string;
   /** 一轮结束后递增，用于重取产物 */
   refreshKey?: number;
+  /** 受控页签：左侧栏「记忆」入口要把右面板直接切到记忆页 */
+  tab?: SideTab;
+  onTab?: (t: SideTab) => void;
+  /** 记忆面板（三层记忆快捷编辑）：由工作台注入，面板本身不关心数据来源 */
+  memory?: React.ReactNode;
 };
 
 /** 产物：source=present 是模型主动声明的，source=diff 是轮次快照比对出来的 */
@@ -83,8 +90,10 @@ function ago(ts: number): string {
   return new Date(ts * 1000).toLocaleDateString("zh-CN");
 }
 
-export default function TracePanel({ onOpenFile, sessionId, root, refreshKey }: Props) {
-  const [tab, setTab] = useState<"产物" | "文件">("产物");
+export default function TracePanel({ onOpenFile, sessionId, root, refreshKey, tab: tabProp, onTab, memory }: Props) {
+  const [tabLocal, setTabLocal] = useState<SideTab>("产物");
+  const tab = tabProp ?? tabLocal;
+  const setTab = onTab ?? setTabLocal;
   const [files, setFiles] = useState<FileNode[]>([]);
   const [deliv, setDeliv] = useState<Deliverable[]>([]);
   const [total, setTotal] = useState(0);
@@ -234,25 +243,33 @@ export default function TracePanel({ onOpenFile, sessionId, root, refreshKey }: 
           产物 {productCount > 0 && <span className="p-count">{productCount}</span>}
         </button>
         <button className={`sp-tab${tab === "文件" ? " on" : ""}`} onClick={() => setTab("文件")}>文件</button>
-        <button className="icon-btn sp-x" title="刷新" onClick={refreshAll} style={{ marginLeft: "auto" }}>⟳</button>
+        <button className={`sp-tab${tab === "记忆" ? " on" : ""}`} onClick={() => setTab("记忆")}>记忆</button>
+        {tab !== "记忆" && (
+          <button className="icon-btn sp-x" title="刷新" onClick={refreshAll} style={{ marginLeft: "auto" }}>⟳</button>
+        )}
       </div>
 
-      <div className="sp-root" title={root || ""}>
-        <span className="sp-root-ico">{FOLDER_ICON}</span>
-        <span className="sp-root-path">{root || "默认工作区"}</span>
-      </div>
-
-      <div className="sp-body">
-        <div className="panel-tools">
-          <div className="pt-search">
-            <span>{SEARCH_ICON}</span>
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={tab === "产物" ? "筛选产出文件" : "筛选文件名"}
-            />
-          </div>
+      {tab !== "记忆" && (
+        <div className="sp-root" title={root || ""}>
+          <span className="sp-root-ico">{FOLDER_ICON}</span>
+          <span className="sp-root-path">{root || "默认工作区"}</span>
         </div>
+      )}
+
+      <div className={`sp-body${tab === "记忆" ? " sp-body-mem" : ""}`}>
+        {tab === "记忆" && (memory || <div className="empty-hint">记忆面板不可用</div>)}
+        {tab !== "记忆" && (
+          <div className="panel-tools">
+            <div className="pt-search">
+              <span>{SEARCH_ICON}</span>
+              <input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={tab === "产物" ? "筛选产出文件" : "筛选文件名"}
+              />
+            </div>
+          </div>
+        )}
 
         {tab === "产物" && (
           <>

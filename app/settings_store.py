@@ -262,10 +262,12 @@ SCHEMA: list[dict[str, Any]] = [
     {
         "key": "model.name", "group": "model", "kind": "enum",
         "label": "对话模型",
+        # 只列供应商 /v1/models 里真实存在的两项（2026-12 核对）：
+        # deepseek-flash 支持图片输入，v4-pro 只吃文本。旧型号一旦被供应商下线，
+        # 枚举白名单会让存量值自动退回默认，而不是每轮都 400。
         "options": [
-            ["deepseek-chat", "deepseek-chat"],
-            ["deepseek-reasoner", "deepseek-reasoner"],
-            ["deepseek-v4.1-flash", "deepseek-v4.1-flash（多模态）"],
+            ["deepseek-flash", "DeepSeek-V4.1-Flash（多模态）"],
+            ["deepseek-v4-pro", "DeepSeek-V4-Pro（纯文本）"],
         ],
         "desc": "改完下一轮生效；正在生成的这一轮不受影响。",
     },

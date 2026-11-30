@@ -49,6 +49,10 @@ export const API_URL = {
   // MCP：服务器状态与手动重连（工具由后端平铺成原生工具，前端只负责展示）
   mcp: `${API_BASE}/mcp`,
   mcpReload: `${API_BASE}/mcp/reload`,
+  // 自定义子智能体：内置 + 用户级 + 当前分组项目级（markdown + frontmatter）
+  agents: (groupId?: string) =>
+    `${API_BASE}/agents${groupId ? `?groupId=${encodeURIComponent(groupId)}` : ""}`,
+  agent: (name: string) => `${API_BASE}/agents/${encodeURIComponent(name)}`,
   // Hooks：生命周期钩子配置、项目 hook 信任审批、执行审计
   hooks: `${API_BASE}/hooks`,
   hooksTrust: `${API_BASE}/hooks/trust`,
@@ -260,4 +264,30 @@ export type HooksState = {
   /** 项目级 hook 需先审阅再信任才会执行（digest 一变就重新进入待审） */
   pending: HookDef[];
   granted: Array<{ digest: string; event: string; matcher: string; command: string; grantedAt: number }>;
+};
+
+/** 子智能体 profile：字段与 ZCode 的 agent frontmatter 一一对应 */
+export type AgentProfile = {
+  name: string;
+  description: string;
+  /** 系统提示词（markdown 正文） */
+  prompt: string;
+  scope: "builtin" | "user" | "project";
+  builtin: boolean;
+  /** "*" 表示全部工具；数组是白名单（空数组 = 不给任何工具） */
+  tools: "*" | string[];
+  disallowedTools: string[];
+  model: string;
+  maxTurns: number;
+  color: string;
+  path: string;
+  updatedAt: number;
+  /** 内置项被同名自定义文件覆盖了 */
+  overrides?: boolean;
+};
+
+export type AgentsState = {
+  agents: AgentProfile[];
+  colors: string[];
+  dirs: { user: string; project: string };
 };

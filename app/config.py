@@ -12,8 +12,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_prefix="FW2_", extra="ignore")
 
-    # 模型：官方 provider 全名，deepseek:deepseek-chat
-    model: str = "deepseek:deepseek-chat"
+    # 模型：官方 provider 全名。2026-12 起供应商只保留 deepseek-flash（多模态）
+    # 与 deepseek-v4-pro（纯文本）两个 id，旧的 deepseek-chat / v4.1-flash 会 400
+    model: str = "deepseek:deepseek-flash"
     # 同时认 FW2_DEEPSEEK_API_KEY（带前缀）和 DEEPSEEK_API_KEY（通用）
     deepseek_api_key: str = Field(
         default="",

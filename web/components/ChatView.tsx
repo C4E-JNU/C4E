@@ -18,6 +18,7 @@ import { MessageText } from "./zcode/MessageText";
 import { Icon } from "./icons";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "./zcode/ai-elements/reasoning";
 import ToolCard from "./ToolCard";
+import ChatOutline from "./ChatOutline";
 import { SubagentPanel, type SubagentData } from "./SubagentPanel";
 
 type Props = {
@@ -37,6 +38,14 @@ type Props = {
   onResync?: () => void;
   /** 当前任务所属分组的目录：@ 引用从这里取文件列表 */
   fileRoot?: string;
+  /** 草稿态（还没建会话）：欢迎页照常显示，首条消息由外层先建会话再发送 */
+  draft?: boolean;
+  onDraftSend?: (text: string) => void;
+  /** 建会话后要自动发出的第一条消息（外层创建完会话把原文递进来） */
+  initialPrompt?: string;
+  onPromptConsumed?: () => void;
+  /** 草稿态选权限：先记在外层，建完会话再写进会话策略（不能写到空会话上） */
+  onDraftPerm?: (mode: PermissionPreset["mode"], approval: PermissionPreset["approval"]) => void;
 };
 
 const S = (d: string) => (
@@ -268,7 +277,7 @@ function MessageRow({
     if (editState) {
       // ChatGPT 式内联编辑：气泡原地变成输入框，主流程点击"发送"后才弹覆盖确认
       return (
-        <div className="msg user">
+        <div className="msg user" data-mid={message.id}>
           <div className="msg-edit">
             <textarea
               autoFocus
@@ -303,7 +312,7 @@ function MessageRow({
     }
     const imageParts = message.parts.filter((p) => p.type === "data-image") as ImageAttachment[];
     return (
-      <div className="msg user">
+      <div className="msg user" data-mid={message.id}>
         {/* 用户气泡也要走 markdown：粘一段代码或 `**重点**` 时不该把语法原样显示出来 */}
         <div className="bubble-user">
           {imageParts.length > 0 && (
@@ -326,7 +335,7 @@ function MessageRow({
     );
   }
   return (
-    <div className="msg assistant">
+    <div className="msg assistant" data-mid={message.id}>
       <div className="msg-avatar"><img src="/c4e-icon.png?v=2" alt="" /></div>
       <div className="msg-body">
         <AssistantParts
@@ -351,7 +360,9 @@ function ModelPicker({ model, onPicked }: { model?: string; onPicked: (v: string
   const [open, setOpen] = useState(false);
   const [options, setOptions] = useState<{ value: string; label: string }[]>([]);
   const boxRef = useRef<HTMLSpanElement>(null);
-  const current = (model || "deepseek-chat").split(":").pop() as string;
+  // 不要拿一个写死的型号兜底：供应商下线旧 id 之后，兜底串会让药丸长期显示
+  // 一个根本不存在的模型（用户看到 deepseek-chat 却跑着 flash）。取不到就说"默认模型"。
+  const current = ((model || "").split(":").pop() || "默认模型") as string;
 
   useEffect(() => {
     if (!open || options.length) return;
@@ -414,18 +425,25 @@ function ModelPicker({ model, onPicked }: { model?: string; onPicked: (v: string
   );
 }
 
-/** @ 引用：点 + 选一个分组里的文件，插进正文。后端会把它当"要读的文件"看待 */
+/** @ 引用：点按钮或在输入框敲 @ 都能打开，选一个分组里的文件插进正文。 */
 function FileMention({
   root,
   onPick,
+  openSignal = 0,
 }: {
   root?: string;
   onPick: (path: string) => void;
+  /** 输入框里敲了 @：外层自增这个数，菜单随之展开 */
+  openSignal?: number;
 }) {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<{ path: string; name: string }[]>([]);
   const [q, setQ] = useState("");
   const boxRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    if (openSignal > 0) setOpen(true);
+  }, [openSignal]);
 
   useEffect(() => {
     if (!open) return;
@@ -452,11 +470,13 @@ function FileMention({
     <span className="mention" ref={boxRef}>
       <button
         type="button"
-        className="pill"
-        title="引用分组里的文件"
+        className={`pill at-pill${open ? " on" : ""}`}
+        title="引用工作区文件（也可以直接敲 @）"
+        aria-label="引用工作区文件"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
-        {ICON.plus}
+        <Icon name="at" size={15} />
       </button>
       {open && (
         <div className="mention-menu">
@@ -464,11 +484,15 @@ function FileMention({
             autoFocus
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="筛选文件…"
+            placeholder="筛选文件…（Esc 关闭）"
             onKeyDown={(e) => { if (e.key === "Escape") setOpen(false); }}
           />
           <div className="mention-list">
-            {shown.length === 0 && <div className="empty-hint">这个分组里还没有文件</div>}
+            {shown.length === 0 && (
+              <div className="empty-hint">
+                {items.length === 0 ? "这个分组里还没有文件" : "没有匹配的文件"}
+              </div>
+            )}
             {shown.map((f) => (
               <button
                 key={f.path}
@@ -527,6 +551,9 @@ function Composer({
   const fileRef = useRef<HTMLInputElement>(null);
   /** 上传中：按钮转圈禁用，防止重复提交 */
   const [uploading, setUploading] = useState(false);
+  /** 敲 @ 打开引用菜单的计数器 + 那个 @ 的位置（选中后要把它换成 @路径） */
+  const [mentionTick, setMentionTick] = useState(0);
+  const atPos = useRef<number | null>(null);
 
   useEffect(() => {
     const el = ref.current;
@@ -571,18 +598,21 @@ function Composer({
   function insertMention(path: string) {
     const el = ref.current;
     const token = `@${path} `;
-    if (!el) {
+    // 敲 @ 唤起的菜单：把那个 @ 原地替换成完整引用，不留一个孤零零的 @
+    const typedAt = atPos.current;
+    atPos.current = null;
+    if (!el && typedAt == null) {
       onChange(`${value}${value && !value.endsWith(" ") ? " " : ""}${token}`);
       return;
     }
-    const start = el.selectionStart ?? value.length;
-    const end = el.selectionEnd ?? value.length;
+    const start = typedAt ?? el?.selectionStart ?? value.length;
+    const end = typedAt != null ? start + 1 : (el?.selectionEnd ?? value.length);
     const next = `${value.slice(0, start)}${token}${value.slice(end)}`;
     onChange(next);
     window.requestAnimationFrame(() => {
-      el.focus();
+      el?.focus();
       const pos = start + token.length;
-      el.setSelectionRange(pos, pos);
+      el?.setSelectionRange(pos, pos);
     });
   }
 
@@ -594,7 +624,19 @@ function Composer({
           className="composer-input"
           value={value}
           rows={compact ? 1 : 2}
-          onChange={(e) => onChange(e.target.value)}
+          onChange={(e) => {
+            const next = e.target.value;
+            const caret = e.target.selectionStart ?? next.length;
+            // 在行首或空格后敲 @：主流编辑器都是这个触发规则，避免邮箱/装饰符误触发
+            if (next.length === value.length + 1 && next[caret - 1] === "@") {
+              const prev = next[caret - 2];
+              if (!prev || /\s/.test(prev)) {
+                atPos.current = caret - 1;
+                setMentionTick((v) => v + 1);
+              }
+            }
+            onChange(next);
+          }}
           onPaste={(e) => {
             // 粘贴图片 = 上传一个文件：落工作区 + @引用，不开独立图片附件通道
             const files = e.clipboardData.files;
@@ -625,7 +667,7 @@ function Composer({
             hidden
             onChange={(e) => void uploadFiles(e.target.files)}
           />
-          <FileMention root={root} onPick={insertMention} />
+          <FileMention root={root} onPick={insertMention} openSignal={mentionTick} />
           <PermissionPicker value={perm} onChange={onPerm} />
           <span className="spacer" />
           <ModelPicker model={model} onPicked={onModelPicked} />
@@ -674,6 +716,11 @@ export default function ChatView({
   onOpenContext,
   onResync,
   fileRoot,
+  draft,
+  onDraftSend,
+  initialPrompt,
+  onPromptConsumed,
+  onDraftPerm,
 }: Props) {
   const displayPrefs = useDisplayPrefs();
   const transport = useMemo(() => new DefaultChatTransport({ api: API_URL.chat }), []);
@@ -686,8 +733,18 @@ export default function ChatView({
   const [input, setInput] = useState("");
   const [perm, setPerm] = useState<PermissionState | null>(null);
   const [approvals, setApprovals] = useState<Approval[]>([]);
-  /** 用户刚在输入框里换的模型：先本地生效，免得等下一次 /api/status 轮询才变 */
+  /** 用户刚在输入框里换的模型：先本地生效，免得等下一次 /api/status 轮询才变。
+   *  useChat 挂载时 /api/status 往往还没回来，model 是 undefined；只把 prop 当
+   *  初始值会让药丸永远停在"默认模型"。所以 prop 到位后跟上，但用户手动选过就不再覆盖。 */
   const [modelNow, setModelNow] = useState(model);
+  const modelPicked = useRef(false);
+  useEffect(() => {
+    if (model && !modelPicked.current) setModelNow(model);
+  }, [model]);
+  const pickModel = useCallback((v: string) => {
+    modelPicked.current = true;
+    setModelNow(v);
+  }, []);
   const [toast, setToast] = useState("");
   /** 内联编辑（ChatGPT 式）：正在改哪条用户消息、改成什么 */
   const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
@@ -770,6 +827,7 @@ export default function ChatView({
   }
 
   const loadPerm = useCallback(async () => {
+    // 草稿态传空 id：后端回"全局默认"，选择器照样能用
     try {
       const d: PermissionState = await fetch(API_URL.permissions(id), { cache: "no-store" }).then((r) => r.json());
       setPerm(d);
@@ -784,6 +842,7 @@ export default function ChatView({
 
   // 审批队列：生成中 1.2s 轮询一次；空闲时放慢。刷新页面后也能看到还没处理的请求。
   useEffect(() => {
+    if (!id) return;
     let alive = true;
     const tick = async () => {
       try {
@@ -805,6 +864,12 @@ export default function ChatView({
     mode: PermissionPreset["mode"],
     approval: PermissionPreset["approval"],
   ) {
+    if (draft) {
+      // 还没有会话 id：先本地生效，建会话时由外层落到会话策略
+      setPerm((prev) => (prev ? { ...prev, mode, approval, preset: "" } : prev));
+      onDraftPerm?.(mode, approval);
+      return;
+    }
     try {
       const d: PermissionState = await fetch(API_URL.permissionsSave, {
         method: "PUT",
@@ -871,6 +936,12 @@ export default function ChatView({
   function send(text?: string) {
     const t = (text ?? input).trim();
     if (!t) return;
+    if (draft) {
+      // 草稿：先把原文交给外层（它负责建会话并回填 initialPrompt），这里不发请求
+      onDraftSend?.(t);
+      setInput("");
+      return;
+    }
     if (busy) {
       // 排队语义（主流：dsh steering-history / ZCode queue.tsx / ChatGPT）：
       // 生成中再提交的消息先进队列，这一轮跑完自动按顺序发出，不打断当前回复。
@@ -887,6 +958,17 @@ export default function ChatView({
     sendMessage({ text: t });
     if (!text) setInput("");
   }
+
+  // 外层建完会话把首条消息递进来：这里自动发一次（草稿 → 真实会话的交接点）。
+  // ref 防重：StrictMode 会重复跑一次 effect，重复发就是两条一样的提问。
+  const autoSent = useRef(false);
+  useEffect(() => {
+    if (!initialPrompt || autoSent.current) return;
+    autoSent.current = true;
+    onFirstMessage?.(initialPrompt);
+    sendMessage({ text: initialPrompt });
+    onPromptConsumed?.();
+  }, [initialPrompt, onFirstMessage, onPromptConsumed, sendMessage]);
 
   if (empty) {
     return (
@@ -907,7 +989,7 @@ export default function ChatView({
             perm={perm}
             onPerm={changePermission}
             root={fileRoot}
-            onModelPicked={setModelNow}
+            onModelPicked={pickModel}
           />
           <div className="chips">
             {CHIPS.map((c) => (
@@ -997,6 +1079,11 @@ export default function ChatView({
           )}
         </div>
       </div>
+      <ChatOutline
+        messages={messages}
+        viewportRef={viewportRef}
+        onJump={() => { stick.current = false; }}
+      />
       {confirm && (
         <div className="modal-mask" onClick={() => setConfirm(null)}>
           <div
@@ -1077,7 +1164,7 @@ export default function ChatView({
         perm={perm}
         onPerm={changePermission}
         root={fileRoot}
-        onModelPicked={setModelNow}
+        onModelPicked={pickModel}
       />
     </>
   );

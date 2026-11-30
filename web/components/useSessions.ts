@@ -162,8 +162,8 @@ export function useSessions() {
     [refresh],
   );
 
-  // 首次进入：拉列表，恢复上次选中的任务。没有任务就保持空态，
-  // 由「新建任务」弹窗强制用户先命名分组——不再偷偷建一个无名空会话。
+  // 首次进入：拉列表，恢复上次选中的任务。没有任务就停在草稿页，
+  // 首条消息发出时才落一条会话记录（不偷偷建无名空会话）。
   // 后端刚重启时连不上要重试，否则侧栏会永久停在"还没有任务"。
   useEffect(() => {
     let alive = true;
@@ -200,6 +200,10 @@ export function useSessions() {
     setActiveId(id);
     localStorage.setItem(ACTIVE, id);
   }, []);
+
+  /** 回到"新任务"草稿页：只清内存里的选中项，不动 localStorage——
+   *  下次刷新还能回到上次真正看过的任务，而不是又被空草稿顶掉。 */
+  const clearActive = useCallback(() => setActiveId(""), []);
 
   const patch = useCallback(
     async (
@@ -321,6 +325,7 @@ export function useSessions() {
     updateGroup,
     removeGroup,
     activate,
+    clearActive,
     rename,
     pin,
     moveToGroup,

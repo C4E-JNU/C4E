@@ -13,7 +13,9 @@ client = TestClient(app)
 def test_health_and_status():
     assert client.get("/api/health").json()["ok"] is True
     st = client.get("/api/status").json()
-    assert st["model"] == "deepseek:deepseek-chat"
+    # 模型是界面上可切换的运行时设置（用户切到过 v4.1-flash），断言格式而不是某个型号，
+    # 否则只要用户换一次模型，这条测试就红——那是测试耦合了环境，不是产品 bug
+    assert st["model"].startswith("deepseek:")
     # 11 个原有内置工具 + task（子智能体）+ P0 批次 5 个
     # （files_glob / todo_write / job_list / job_output / job_kill）+ P1 批次 3 个
     # （load_skill / enter_plan_mode / exit_plan_mode）+ read_image = 21；
