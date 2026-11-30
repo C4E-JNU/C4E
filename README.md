@@ -96,6 +96,9 @@ app/
   context.py       token 估算、大结果落盘（.spill）、预算
   snapshot.py      轮次前后目录指纹，算"这一轮改了什么"
   present.py       工具声明产出物（ContextVar，不污染上下文）
+  auth.py          本地账户：PBKDF2 口令 + 随机令牌（只存摘要）+ 注册/登录/改资料
+  custom_tools.py  工具开关（tools.disabled）+ 自定义命令行工具（data/tools/*.json）
+  workflows.py     工作流：几步子智能体串行，支持 {{input}} / {{prev}}
   permissions.py   权限引擎：沙箱模式 / 审批策略 / 一次性授权 / 审计 / 工具守卫
   shell.py         受约束的命令执行：拒绝列表、超时杀进程树、输出上限、密钥过滤
   web.py           联网：搜索（Bing RSS / SearXNG / Tavily / Exa）+ 抓取（SSRF 防护）
@@ -118,7 +121,13 @@ web/
     ToolCard.tsx       工具卡：按 intent（terminal/diff/search/read/web/generic）分发
     DraftGroupPicker.tsx 新建任务页顶栏的落点分组选择器（默认选中当前分组）
     TracePanel.tsx     产物（present + 轮次 diff）/ 文件树
-    FileModal.tsx      文件悬浮窗（行号 gutter、分段读取）
+    FileModal.tsx      文件悬浮窗（行号 gutter、分段读取；可拖动可缩放、无背景模糊）
+    FloatWindow.tsx    通用悬浮窗外壳：拖动/缩放/双击最大化，位置尺寸存 localStorage
+    AuthDialog.tsx     登录 / 注册 / 资料三合一（含本机应急解锁）
+    ToolsSection.tsx   工具页：逐项开关、整行可点、分组批量、自定义命令行工具表单
+    SkillsSection.tsx  技能页：新建 / 编辑 / 删除 SKILL.md
+    WorkflowsSection.tsx 工作流页：步骤编辑 + 同步运行 + 每步产出（markdown 渲染/复制）
+    clipboard.ts       复制到剪贴板（非安全上下文降级到 execCommand）
     Permissions.tsx    权限选择器 + 审批卡（允许一次 / 本会话总是允许 / 拒绝）
     SearchPalette.tsx  全局搜索：任务/消息/文件/网页，带来源
     MemoryQuick.tsx    三层记忆快捷编辑（2026-12-01 用户要求：挂在右侧面板「记忆」页）
@@ -139,6 +148,7 @@ tests/
   test_p1.py         P1 批次：技能发现/加载、计划模式拦截与往返、检查点还原/裁剪、回滚端点
   test_hooks.py      Hooks：两层配置、matcher 三态、输出协议、信任门禁、审计
   test_multimodal.py 图片输入：magic bytes 嗅探、落盘引用、adapter、非视觉降级、事件派生
+  test_v9_freedom.py 账户口令/令牌/越权、工具开关过滤、自定义工具建模与校验、技能增删改名、工作流校验与占位符串联
   fixtures/          mcp_demo_server.py：MCP 端到端与演示用的示例服务器
 Dockerfile / docker-compose.yml
 workspace/          默认工作区（分组目录建在它下面）
@@ -229,8 +239,52 @@ workspace/          默认工作区（分组目录建在它下面）
     指示）：主流用模型能力元数据白名单且禁止从 modelId 猜能力；用户指出"大部分模型都是
     多模态，通常默认多模态，次选 OCR"——实测证实 `deepseek-chat` 默认直发图片确实能描述
     内容，所以不猜模型名、默认多模态，只有 provider 明确报"不支持图片"时才走 `app/ocr.py`
-    的 OCR 降级重试（RapidOCR，纯 Python + ONNX 延迟加载）。可选模型含
+    的     OCR 降级重试（RapidOCR，纯 Python + ONNX 延迟加载）。可选模型含
     `deepseek-v4.1-flash`（多模态）。
+
+22. **本地账户是身份，不是门槛**（`app/auth.py`，2026-12-01 用户要求"注册和登录都要有"）：
+    对照主流——ZCode 有真实 OAuth 账号（`packages/ui/src/hooks/useOAuth.ts`）但**不登录也能
+    用本地 Agent**，dsh 完全没有账号，WorkBuddy 登录是为了同步与额度。所以这里把账户做成
+    **本地多用户身份**：口令 PBKDF2-HMAC-SHA256 12 万轮 + 每用户随机 salt，存
+    `pbkdf2$轮数$salt$hash`（标准库足够，不引 passlib/bcrypt；轮数从串里读，以后可升级）；
+    会话令牌 32 字节随机、**只存 SHA-256 摘要**（库被拷走也拿不到可用令牌）、30 天过期、
+    每请求校验时滑动续期（7 天内不重复写库）；`HttpOnly` Cookie `c4e_token`，同时接受
+    `Authorization: Bearer` 便于脚本调用。`auth.required=false` 是默认值——打开后中间件对
+    所有 `/api/*` 返回 401，登录页整页接管；为防止"自己把自己锁在门外"，本机回环地址可以
+    `POST /api/auth/unlock` 应急关掉开关（这个端点自身校验来源，且**只能关不能开**）。
+    登录失败一律回同一句"账号名或密码不对"，不做账号枚举。
+
+23. **文件查看是可拖动悬浮窗，不是模态框**（`web/components/FloatWindow.tsx`）：
+    用户明确要求"可以拖动、可以缩放、不要背景模糊，方便边看窗口边用其他功能"。实现上
+    Pointer Events + `window` 级 `pointermove` 监听（**不用** `setPointerCapture`——合成事件/
+    无活动指针时它会抛 `InvalidPointerId`，且监听挂在元素上时指针移出即收不到）；位置尺寸按
+    视口夹取（至少留 120px 可见，换分辨率不会"窗口跑到屏幕外"）并存 localStorage；双击标题栏
+    最大化；**没有遮罩、没有 `backdrop-filter`**，背景始终可交互。工具卡里的文件路径、搜索命中
+    的 `path:line`、`files_list/files_glob` 的每一行都可点，走的是与右侧产物完全相同的打开链路。
+
+24. **"极高的自由度"四项，全部标注为特化**（`app/custom_tools.py` / `app/skills.py` /
+    `app/workflows.py`，2026-12-01 用户要求"比 DSH 还自由"）：先说清主流——
+    dsh 的工具是 **npm 包代码注册**（`packages/core/tool-registry-native`），加个工具要改代码
+    重新装包；ZCode 的工具由插件提供，UI 只能看不能改；两家的 skills 都只能读；两家都**没有**
+    用户可编排的 workflow。所以下面四项都不是"对齐主流"，是明确授权后的特化：
+
+    - **关掉工具**（`tools.disabled`）：只影响"给模型看的那份工具表"，实现不删——设置可回滚，
+      点错了能开回来。前端支持整行点击、键盘 Enter/Space、按分组批量开关。
+    - **自定义命令行工具**（`data/tools/*.json`）：名字/描述/参数/命令模板，运行时
+      `pydantic.create_model` 动态建模，模型看到的就是普通工具；执行走**同一条 shell 通道**
+      （同样的超时、拒绝列表、输出截断），名字加 `custom__` 前缀，风险恒为 2（每次审批）——
+      不能因为"用户自己写的"就默认可信。
+    - **技能增删改**（`<root>/<slug>/SKILL.md`）：技能发现仍是主流的 metadata-first，
+      但写入/改名/删除是新增能力；改名 = 新目录 + 删旧目录，不留两份。
+    - **工作流串行流水线**（`data/workflows/*.json`）：每步一个子代理（独立 thread，不污染
+      主对话），`{{input}}` 与 `{{prev}}` 做输入串联；一步失败即停但保留已跑出的结果。
+      不做 DAG/并行——那需要可视编排器，没做的部分不假装支持。
+
+    **Loop 的诚实边界**：dsh 的 agent loop 是独立包 `@deepseek-ai/dsh-agent-loop`，由
+    `bundle/base` 装配，所以它能"换 loop"；本项目的内核是单体的（LangGraph + `create_agent`），
+    换 loop 等于换内核，不是配置项。因此设置页「内核与循环」只给**可配的循环策略**
+    （`agent.maxSteps` 10–500 → `recursion_limit`），并写明"换 Loop 需要改内核"，
+    不给一个点了没用的假开关。
 
 ## 当前能力边界
 
@@ -242,6 +296,9 @@ workspace/          默认工作区（分组目录建在它下面）
 检查点/回滚（每轮前 zip 快照 + 消息与文件同刀还原）、Skills（工作区+全局两作用域，metadata 进 prompt + load_skill 按需加载）、
 Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测提示、Hooks（五事件 + 两层配置 + 项目 hook 信任审批）、
 多模态图片输入（magic bytes 校验 + 落盘引用 + 唯一 adapter + 非视觉降级）、
+本地账户（PBKDF2 口令 + 摘要令牌 + 可选强制登录 + 本机应急解锁）、
+可拖动可缩放的悬浮窗（无背景模糊，工具卡/产物/搜索命中同一打开链路）、
+自由度四项（工具开关与分组批量、自定义命令行工具、技能增删改、工作流串行流水线）、
 全屏设置、桌面端、单镜像部署。
 
 尚未落地（按优先级）：终端 PTY（WebSocket）。
@@ -252,7 +309,7 @@ Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 91 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 111 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 

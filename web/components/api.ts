@@ -49,6 +49,19 @@ export const API_URL = {
   // MCP：服务器状态与手动重连（工具由后端平铺成原生工具，前端只负责展示）
   mcp: `${API_BASE}/mcp`,
   mcpReload: `${API_BASE}/mcp/reload`,
+  // 工具：开关（用户特化）+ 自定义命令行工具
+  toolsManage: `${API_BASE}/tools/manage`,
+  toolsDisabled: `${API_BASE}/tools/disabled`,
+  toolsCustom: `${API_BASE}/tools/custom`,
+  toolCustom: (name: string) => `${API_BASE}/tools/custom/${encodeURIComponent(name)}`,
+  // 工作流（用户特化）：定义在 data/workflows/*.json，每步一个子代理
+  workflows: `${API_BASE}/workflows`,
+  workflow: (name: string) => `${API_BASE}/workflows/${encodeURIComponent(name)}`,
+  workflowRun: (name: string) => `${API_BASE}/workflows/${encodeURIComponent(name)}/run`,
+  // 技能：列表 / 读一个 / 保存 / 删除（落盘仍是 SKILL.md）
+  skills: `${API_BASE}/skills`,
+  skillOne: (name: string, scope?: string) =>
+    `${API_BASE}/skills/one?name=${encodeURIComponent(name)}${scope ? `&scope=${scope}` : ""}`,
   // 自定义子智能体：内置 + 用户级 + 当前分组项目级（markdown + frontmatter）
   agents: (groupId?: string) =>
     `${API_BASE}/agents${groupId ? `?groupId=${encodeURIComponent(groupId)}` : ""}`,
@@ -243,6 +256,47 @@ export type McpState = {
   /** 配置那段 JSON 解析失败时的说明（服务器一个都不会启动） */
   configError?: string;
   configured?: number;
+};
+
+export type CustomTool = {
+  name: string;
+  label: string;
+  description: string;
+  command: string;
+  args: Array<{ name: string; description: string; required: boolean }>;
+  timeout: number;
+  path: string;
+};
+
+export type ToolsState = {
+  tools: ToolSpec[];
+  disabled: string[];
+  custom: CustomTool[];
+};
+
+export type SkillItem = {
+  name: string;
+  description: string;
+  scope: string;
+  path: string;
+  size: number;
+};
+
+export type Workflow = {
+  name: string;
+  description: string;
+  steps: Array<{ name: string; prompt: string; agent: string }>;
+  path: string;
+};
+
+export type WorkflowRun = {
+  name: string;
+  steps: Array<{ name: string; agent: string; ok: boolean; output: string; seconds: number }>;
+};
+
+export type SkillsState = {
+  skills: SkillItem[];
+  scopes: Array<{ id: string; label: string; dir: string }>;
 };
 
 export type HookDef = {

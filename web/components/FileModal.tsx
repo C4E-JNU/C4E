@@ -18,6 +18,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { API_BASE, API_URL } from "./api";
 import { MessageText } from "./zcode/MessageText";
 import { Icon } from "./icons";
+import FloatWindow from "./FloatWindow";
+import { copyText } from "./clipboard";
 
 type Props = { path: string | null; root?: string; onClose: () => void };
 const LIMIT = 400;
@@ -171,11 +173,11 @@ export default function FileModal({ path, root, onClose }: Props) {
   }, [content]);
 
   const copyAll = useCallback(async () => {
-    try {
-      await navigator.clipboard.writeText(kind === "json" ? pretty : content);
+    // 走统一 helper（非安全上下文降级），失败时静默：不做假成功
+    if (await copyText(kind === "json" ? pretty : content)) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
-    } catch { /* 剪贴板权限被拒时静默，不做假成功 */ }
+    }
   }, [content, kind, pretty]);
 
   if (!path) return null;
@@ -184,36 +186,57 @@ export default function FileModal({ path, root, onClose }: Props) {
   const canToggle = kind === "markdown" || kind === "html" || kind === "svg";
   const showSource = source || !canToggle;
 
-  return (
-    <div
-      className="modal-mask"
-      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
-    >
-      <div className={`modal-card ${kind === "image" || kind === "pdf" || kind === "video" ? "wide" : ""}`} role="dialog" aria-label={name}>
-        <div className="modal-head">
-          <div className="modal-title">
-            <b title={path}>{name}</b>
-            <small title={root ? `${root}/${path}` : path}>
-              {ext ? `${ext.toUpperCase()} · ` : ""}
-              {path}
-              {size > 0 && ` · ${kb(size)}`}
-              {total > 0 && needsText && ` · ${total} 行`}
-            </small>
-          </div>
-          <div className="modal-ops">
-            {canToggle && (
-              <div className="seg">
-                <button className={!source ? "on" : ""} onClick={() => setSource(false)}>预览</button>
-                <button className={source ? "on" : ""} onClick={() => setSource(true)}>源码</button>
-              </div>
-            )}
-            {needsText && (
-              <button className="zc-btn" onClick={copyAll}>{copied ? "已复制" : "复制"}</button>
-            )}
-            <a className="zc-btn" href={downloadUrl} download={name} title="下载原文件">下载</a>
-            <button className="icon-btn" onClick={onClose} title="关闭">×</button>
-          </div>
+  const subtitle = (
+    <span title={root ? `${root}/${path}` : path}>
+      {ext ? `${ext.toUpperCase()} · ` : ""}
+      {path}
+      {size > 0 && ` · ${kb(size)}`}
+      {total > 0 && needsText && ` · ${total} 行`}
+    </span>
+  );
+
+  const ops = (
+    <>
+      {canToggle && (
+        <div className="seg">
+          <button className={!source ? "on" : ""} onClick={() => setSource(false)}>预览</button>
+          <button className={source ? "on" : ""} onClick={() => setSource(true)}>源码</button>
         </div>
+      )}
+      {needsText && (
+        <button className="zc-btn" onClick={copyAll}>{copied ? "已复制" : "复制"}</button>
+      )}
+      <a className="zc-btn" href={downloadUrl} download={name} title="下载原文件">下载</a>
+    </>
+  );
+
+  return (
+    <FloatWindow
+      title={name}
+      subtitle={subtitle}
+      ops={ops}
+      onClose={onClose}
+      storageKey="c4e.win.file"
+      defaultWidth={kind === "image" || kind === "pdf" || kind === "video" ? 1180 : 980}
+      defaultHeight={kind === "image" || kind === "pdf" || kind === "video" ? 820 : 720}
+      footer={
+        needsText && kind === "code" ? (
+          <>
+            <button disabled={offset === 0} onClick={() => setOffset((o) => Math.max(0, o - LIMIT))}>
+              <Icon name="chevronRight" size={13} className="flip-x" />
+              上一段
+            </button>
+            <button disabled={offset + LIMIT >= total} onClick={() => setOffset((o) => o + LIMIT)}>
+              下一段
+              <Icon name="chevronRight" size={13} />
+            </button>
+            <span style={{ marginLeft: "auto" }}>
+              {total > 0 ? `第 ${offset + 1}–${Math.min(offset + LIMIT, total)} 行` : ""}
+            </span>
+          </>
+        ) : null
+      }
+    >
 
         <div className={`modal-body kind-${kind}`}>
           {error ? (
@@ -275,22 +298,6 @@ export default function FileModal({ path, root, onClose }: Props) {
           )}
         </div>
 
-        {needsText && kind === "code" && (
-          <div className="modal-foot">
-            <button disabled={offset === 0} onClick={() => setOffset((o) => Math.max(0, o - LIMIT))}>
-              <Icon name="chevronRight" size={13} className="flip-x" />
-              上一段
-            </button>
-            <button disabled={offset + LIMIT >= total} onClick={() => setOffset((o) => o + LIMIT)}>
-              下一段
-              <Icon name="chevronRight" size={13} />
-            </button>
-            <span style={{ marginLeft: "auto" }}>
-              {total > 0 ? `第 ${offset + 1}–${Math.min(offset + LIMIT, total)} 行` : ""}
-            </span>
-          </div>
-        )}
-      </div>
-    </div>
+    </FloatWindow>
   );
 }

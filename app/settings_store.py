@@ -35,6 +35,12 @@ DEFAULTS: dict[str, Any] = {
     # 单层记忆注入上限（字符），超出保留最近的尾部
     "mem.maxChars": 6000,
 
+    # 工具开关（特化）：被关掉的工具不进模型工具表；存 JSON 数组字符串
+    "tools.disabled": "[]",
+
+    # 账户：默认不强制登录（本地工具，登录是为了身份与多用户隔离）
+    "auth.required": False,
+
     # 上下文窗口与压缩
     "ctx.budget": 64000,
     "ctx.strategy": "summary",  # summary | clear | off
@@ -89,6 +95,8 @@ rd /s /q c:""",
     "mcp.servers": "",
     "mcp.autoStart": True,
 
+    # 循环（Loop）策略：主对话一轮最多走多少步
+    "agent.maxSteps": 120,
     # 子智能体
     "agent.subagents": True,
 
@@ -99,6 +107,18 @@ rd /s /q c:""",
 # ---------------- 参数元数据（前端据此渲染） ----------------
 
 SCHEMA: list[dict[str, Any]] = [
+    # 工具开关：由「工具」页的开关直接维护，JSON 只是存储格式（不在这里渲染）
+    {
+        "key": "tools.disabled", "group": "tools", "kind": "text",
+        "label": "已关闭的工具",
+        "desc": "JSON 数组，存工具全名。由设置里的工具开关维护，手改也生效。",
+    },
+    # 账户
+    {
+        "key": "auth.required", "group": "account", "kind": "bool",
+        "label": "必须登录才能使用",
+        "desc": "关掉时任何人都能直接用（本地工具的主流做法）；打开后未登录只能看到登录页。",
+    },
     # 记忆
     {
         "key": "mem.global", "group": "memory", "kind": "bool",
@@ -299,6 +319,11 @@ SCHEMA: list[dict[str, Any]] = [
                 "远程写 {\"name\":\"x\",\"url\":\"https://…\"}。可选 risk（0/1/2，默认 2 表示每次调用都要审批）。",
     },
     # 子智能体
+    {
+        "key": "agent.maxSteps", "group": "loop", "kind": "int", "min": 10, "max": 500,
+        "label": "单轮最多步数",
+        "desc": "一轮里「思考 + 调工具」最多走多少步，到顶就收尾。调大能跑更长的多步任务，也更容易失控。",
+    },
     {
         "key": "agent.subagents", "group": "subagents", "kind": "bool",
         "label": "启用子智能体",

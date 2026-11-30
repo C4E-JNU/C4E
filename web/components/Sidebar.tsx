@@ -10,6 +10,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GroupMeta, SessionMeta } from "./useSessions";
+import type { Account } from "./AuthDialog";
 
 type Props = {
   sessions: SessionMeta[];
@@ -36,6 +37,10 @@ type Props = {
   onOpenSearch: () => void;
   /** 三层记忆：打开右侧面板的「记忆」页（2026-12-01 用户要求挪到右侧栏） */
   onOpenMemory: () => void;
+  /** 当前登录的账户（没登录就是 null）：右下角用户区展示与切换 */
+  me?: Account | null;
+  onAuth: (mode: "login" | "register" | "profile") => void;
+  onLogout: () => void;
   /** 连不上后端：给出可操作提示而不是"还没有任务" */
   offline?: boolean;
   onRetry?: () => void;
@@ -50,6 +55,7 @@ const S = (d: string) => (
 );
 
 const ICON = {
+  user: S("M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4.5 20a7.5 7.5 0 0 1 15 0"),
   plusCircle: S("M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 8v8M8 12h8"),
   plus: S("M12 5v14M5 12h14"),
   search: S("M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16ZM21 21l-4.3-4.3"),
@@ -89,10 +95,12 @@ export default function Sidebar({
   sessions, archived, groups, activeId, timeLabel, onActivate, onNewTask,
   onNewTaskInGroup, onRename, onPin, onArchive, onRestore, onDelete,
   onGroupOpenFolder, onGroupRename, onGroupPin, onGroupRemove, onMoveTask,
-  onOpenSettings, onOpenPlugins, onOpenSearch, onOpenMemory,
+  onOpenSettings, onOpenPlugins, onOpenSearch, onOpenMemory, me, onAuth, onLogout,
   offline, onRetry, ready,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  /** 右下角账户菜单（个人信息 / 切换 / 退出） */
+  const [accountOpen, setAccountOpen] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [editingGroup, setEditingGroup] = useState<string | null>(null);
@@ -412,16 +420,54 @@ export default function Sidebar({
         )}
       </div>
 
+      {/* 右下角 = 用户区（2026-12-01 用户要求：设置按钮右上角已有，左下角删掉） */}
       <div className="sb-foot">
-        <span className="sb-avatar">C4E</span>
-        <span className="sb-user">
-          <b>C4E Agent</b>
-          <small>{groups.length} 个分组 · 本地工作区</small>
-        </span>
-        <span className={`sb-dot${ready ? "" : " off"}`} title={ready ? "已连接" : "未连接"} />
-        <button className="sb-gear" title="设置" onClick={() => onOpenSettings()}>
-          {ICON.gear}
+        <button
+          className={`sb-user-btn${accountOpen ? " on" : ""}`}
+          onClick={() => setAccountOpen((v) => !v)}
+          title={me ? `${me.display}（${me.name}）` : "登录或注册账户"}
+        >
+          <span className={`sb-avatar${me ? "" : " anon"}`}>
+            {me ? (me.avatar || me.display.slice(0, 1) || "U") : ICON.user}
+          </span>
+          <span className="sb-user">
+            <b>{me ? me.display : "未登录"}</b>
+            <small>{me ? `@${me.name}` : `${groups.length} 个分组 · 点击登录`}</small>
+          </span>
+          <span className={`sb-dot${ready ? "" : " off"}`} title={ready ? "已连接" : "未连接"} />
         </button>
+
+        {accountOpen && (
+          <div className="sb-account-menu">
+            {me ? (
+              <>
+                <div className="sam-head">
+                  <b>{me.display}</b>
+                  <small>@{me.name}</small>
+                </div>
+                <button onClick={() => { setAccountOpen(false); onAuth("profile"); }}>
+                  {ICON.pencil}个人资料
+                </button>
+                <button onClick={() => { setAccountOpen(false); onAuth("login"); }}>
+                  {ICON.user}切换账户
+                </button>
+                <button className="danger" onClick={() => { setAccountOpen(false); onLogout(); }}>
+                  {ICON.restore}退出登录
+                </button>
+              </>
+            ) : (
+              <>
+                <button onClick={() => { setAccountOpen(false); onAuth("login"); }}>
+                  {ICON.user}登录
+                </button>
+                <button onClick={() => { setAccountOpen(false); onAuth("register"); }}>
+                  {ICON.plusCircle}注册账户
+                </button>
+                <div className="sam-note">账户只存在本机，用来区分使用者和署名。</div>
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {menu && (

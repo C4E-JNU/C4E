@@ -34,7 +34,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_deepseek import ChatDeepSeek
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from . import agents_store, checkpoints, events, hooks, mcp, media, memory, permissions, plan, settings_store, skills
+from . import agents_store, checkpoints, custom_tools, events, hooks, mcp, media, memory, permissions, plan, settings_store, skills
 from .config import settings
 from .mcp_tools import build_mcp_tools
 from .tools import TOOLS
@@ -169,7 +169,16 @@ def build_agent(cfg: dict | None = None):
     # 配置变了就（重新）拉起 MCP 服务器；连上之后 generation 会变，下一轮自动重建
     if cfg.get("mcp.autoStart", True):
         mcp.manager.ensure()
-    tools: list = [*TOOLS, *build_mcp_tools()]  # MCP 工具平铺进来，对模型就是原生工具
+    # MCP 与自定义工具都平铺进同一个工具表，对模型就是原生工具；
+    # 被用户在设置里关掉的在这之后统一摘掉（关掉 ≠ 删除实现，能开回来）
+    from . import custom_tools
+
+    tools: list = [
+        *TOOLS,
+        *build_mcp_tools(),
+        *custom_tools.build_custom_tools(),
+    ]
+    tools = custom_tools.filter_tools(tools)
     if cfg.get("agent.subagents", True):
         from . import subagent
         # 每次构建都按当前代理清单生成：新建/改名的子智能体立刻进模型的任务说明
@@ -227,6 +236,7 @@ def get_agent():
         f"{settings_store.fingerprint()}"
         f"|agents:{agents_store.revision()}"
         f"|mcp:{mcp.manager.generation()}"
+        f"|custom:{custom_tools.revision()}"
     )
     agent = _CACHE["agent"]
     if agent is not None and _CACHE["fingerprint"] == fp:
@@ -405,7 +415,13 @@ def stream_events(agent, ui_messages: list[dict], session_id: str,
     thread_id = session_id 是生产级多轮的关键——同一会话续接，不同会话隔离。
     workspace 用于把中立图片引用读回字节（adapter 层），缺省回落当前 cwd。
     """
-    config = {"configurable": {"thread_id": session_id}}
+    # 步数上限来自设置（loop 策略）：LangGraph 默认 25 太容易撞顶，
+    # 之前写死在子代理里，现在主对话也能由用户调——这是"loop 可配"里最实的一项。
+    max_steps = int(settings_store.values().get("agent.maxSteps") or 120)
+    config = {
+        "configurable": {"thread_id": session_id},
+        "recursion_limit": max(10, min(500, max_steps)),
+    }
     inputs = {"messages": to_langchain_messages(ui_messages, workspace=workspace,
                                                 image_as_text=image_as_text)}
     # stream_mode="messages" 产出 (chunk, meta) 二元组：

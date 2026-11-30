@@ -12,6 +12,7 @@ import SettingsPage from "./SettingsPage";
 import SearchPalette from "./SearchPalette";
 import DraftGroupPicker from "./DraftGroupPicker";
 import MemoryQuick from "./MemoryQuick";
+import AuthDialog, { type AuthMode, type AuthState } from "./AuthDialog";
 import { loadSettings } from "./settings";
 import { useSessions } from "./useSessions";
 import type { GroupMeta } from "./useSessions";
@@ -41,6 +42,10 @@ const HEAD_ICON = {
 /** 工作台：264px 侧栏（分组树）+ 主区（头部 / 对话 / 右侧面板） */
 export default function Workspace() {
   const [openFile, setOpenFile] = useState<{ path: string; root: string } | null>(null);
+  /** 账户：默认不强制登录，只有 `auth.required` 打开且未登录时才整页拦住 */
+  const [acct, setAcct] = useState<AuthState | null>(null);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<AuthMode>("login");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<string | undefined>();
   const [collapsed, setCollapsed] = useState(false);
@@ -134,6 +139,26 @@ export default function Workspace() {
       .then((d: { tools?: ToolSpec[] }) => setToolSpecs(d.tools ?? []))
       .catch(() => {});
   }, []);
+
+  const loadAuth = useCallback(async () => {
+    try {
+      const d = await fetch(`${API_BASE}/auth/state`, { cache: "no-store" }).then((r) => r.json());
+      setAcct(d as AuthState);
+    } catch {
+      setAcct(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAuth();
+  }, [loadAuth]);
+
+  const logout = useCallback(async () => {
+    try {
+      await fetch(`${API_BASE}/auth/logout`, { method: "POST" });
+    } catch { /* 网络断了也要把界面切到未登录，令牌在服务端已失效或下次登录会覆盖 */ }
+    await loadAuth();
+  }, [loadAuth]);
 
   const refreshContext = useCallback(async (sid: string) => {
     if (!sid) {
@@ -330,6 +355,9 @@ export default function Workspace() {
           onOpenPlugins={() => openSettings("mcp")}
           onOpenSearch={() => setSearchOpen(true)}
           onOpenMemory={openMemory}
+          me={acct?.me ?? null}
+          onAuth={(m) => { setAuthMode(m); setAuthOpen(true); }}
+          onLogout={logout}
           offline={offline}
           onRetry={() => { void refresh().catch(() => {}); }}
           ready={ready}
@@ -440,6 +468,15 @@ export default function Workspace() {
         </div>
       </div>
 
+      <AuthDialog
+        open={authOpen || Boolean(acct?.required && !acct?.me)}
+        mode={authMode}
+        state={acct}
+        onMode={setAuthMode}
+        onClose={() => setAuthOpen(false)}
+        onDone={(d) => setAcct(d)}
+        gate={Boolean(acct?.required && !acct?.me)}
+      />
       <FileModal
         path={openFile?.path || null}
         root={openFile?.root}

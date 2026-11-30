@@ -13,6 +13,8 @@ import { DefaultChatTransport, type UIMessage } from "ai";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_URL } from "./api";
 import type { Approval, ContextInfo, PermissionPreset, PermissionState, ToolSpec } from "./api";
+// 别名：本文件已有同名局部函数（包装成 toast），两者是不同东西
+import { copyText as copyTextSafe } from "./clipboard";
 import { ApprovalDock, PermissionPicker } from "./Permissions";
 import { MessageText } from "./zcode/MessageText";
 import { Icon } from "./icons";
@@ -170,6 +172,7 @@ function AssistantParts({
               output={p.output}
               state={p.state}
               errorText={p.errorText}
+              onOpenFile={onOpenFile}
             />
           );
         }
@@ -761,12 +764,9 @@ export default function ChatView({
   const [queue, setQueue] = useState<{ id: string; text: string }[]>([]);
 
   const copyText = useCallback(async (t: string) => {
-    try {
-      await navigator.clipboard.writeText(t);
-      setToast("已复制");
-    } catch {
-      setToast("复制失败：浏览器不给剪贴板权限");
-    }
+    // 走统一 helper：局域网 IP（非安全上下文）下 navigator.clipboard 不存在，
+    // 这里要能降级，否则手机上点"复制"永远失败
+    setToast(await copyTextSafe(t) ? "已复制" : "复制失败：浏览器不给剪贴板权限");
     window.setTimeout(() => setToast(""), 1600);
   }, []);
 

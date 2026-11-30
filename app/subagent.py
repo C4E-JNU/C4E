@@ -97,7 +97,10 @@ def _sub_tools(kind: str | dict[str, Any]) -> list:
 
     spec = _profile(kind) if isinstance(kind, str) else kind
     deny = set(spec.get("disallowedTools") or []) | {"task", "enter_plan_mode", "exit_plan_mode"}
-    pool = [*TOOLS, *mcp_tools.build_mcp_tools()]
+    from . import custom_tools
+
+    # 子代理同样只看"没被关掉"的工具：用户在设置里关了什么，子代理也不该绕过
+    pool = custom_tools.filter_tools([*TOOLS, *mcp_tools.build_mcp_tools(), *custom_tools.build_custom_tools()])
     allowed = spec.get("tools")
     if allowed == "*" or allowed is None:
         return [t for t in pool if t.name not in deny]

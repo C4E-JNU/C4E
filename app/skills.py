@@ -76,6 +76,71 @@ def read_skill(name: str) -> str | None:
     return None
 
 
+# ---------------- 写入（用户自建技能） ----------------
+#
+# 主流核对：dsh / ZCode 的技能都是"目录 + SKILL.md"，用户可以手写文件，但两家
+# 的界面都只负责展示与加载，没有新建/编辑表单。这里是用户 2026-12-01 要求的
+# 特化（"删除和修改技能"）：提供表单，但落盘格式与手写完全一致——两边都改得。
+
+SLUG_RE = re.compile(r"[^a-z0-9-]+")
+
+
+def slugify(name: str) -> str:
+    s = SLUG_RE.sub("-", name.strip().lower()).strip("-")
+    return s or "skill"
+
+
+def _root_of(scope: str) -> Path:
+    for name, root in _roots():
+        if name == scope:
+            return root
+    raise ValueError(f"未知作用域：{scope}")
+
+
+def save_skill(name: str, description: str, body: str, scope: str = "global",
+               previous: str | None = None) -> dict[str, str]:
+    """写 <root>/<slug>/SKILL.md。改名 = 新目录 + 删旧目录。"""
+    name = name.strip()
+    if not name:
+        raise ValueError("技能名不能为空")
+    root = _root_of(scope)
+    root.mkdir(parents=True, exist_ok=True)
+    slug = slugify(name)
+    target = root / slug / "SKILL.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    desc = " ".join(description.split())[:300]
+    text = f"---\nname: {name}\ndescription: {desc}\n---\n\n{body.strip()}\n"
+    target.write_text(text, encoding="utf-8")
+    if previous and slugify(previous) != slug:
+        old = root / slugify(previous) / "SKILL.md"
+        if old.exists():
+            old.unlink()
+            try:
+                old.parent.rmdir()
+            except OSError:
+                pass
+    return {
+        "name": name,
+        "description": desc,
+        "scope": scope,
+        "path": str(target),
+        "body": body.strip()[:MAX_BODY],
+    }
+
+
+def delete_skill(name: str, scope: str = "global") -> bool:
+    root = _root_of(scope)
+    target = root / slugify(name) / "SKILL.md"
+    if not target.exists():
+        return False
+    target.unlink()
+    try:
+        target.parent.rmdir()
+    except OSError:
+        pass
+    return True
+
+
 def prompt_section() -> str:
     """给 system prompt 的技能清单：只有名字 + 一句描述（metadata-first）。"""
     skills = list_skills()

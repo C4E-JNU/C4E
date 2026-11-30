@@ -160,6 +160,11 @@ def preset_name(session_id: str) -> str:
 def classify(name: str) -> int:
     if name in RISK:
         return RISK[name]
+    if name.startswith("custom__"):
+        # 自定义工具 = 用户写的命令模板，等于"能执行任意命令"，一律按最高风险走审批
+        from . import custom_tools
+
+        return custom_tools.risk_of(name)
     if name.startswith("mcp__"):
         # MCP 工具是"外部副作用"：默认按 2 走审批，服务器配置里可显式降级
         from . import mcp as mcp_mod

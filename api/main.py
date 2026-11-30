@@ -52,7 +52,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app import checkpoints, context as ctx_util, hooks
 from app import db, events, media, memory, ocr, paths, present, permissions, search, snapshot, web
-from app import agents_store, mcp, settings_store, subagent
+from app import agents_store, auth, custom_tools, mcp, settings_store, skills, subagent, workflows
 from app.agent import get_agent, rebuild_thread_from_events, stream_events
 from app.config import settings
 from app.scheduler import execute as run_automation, next_run_ts, scheduler_loop
@@ -137,8 +137,114 @@ def status():
 
 @app.get("/api/tools")
 def tools_index():
-    """工具注册表：前端按 intent 分发卡片，不再硬编码工具名表。"""
-    return {"tools": describe_tools()}
+    """工具注册表：前端按 intent 分发卡片，不再硬编码工具名表。
+
+    自定义工具（custom__*）与 MCP 工具一起平铺；被关掉的工具仍然出现在这里
+    （界面要能把它们画成"已关闭"），但不会进模型的工具表。
+    """
+    return {
+        "tools": [*describe_tools(), *custom_tools.describe_custom()],
+        "disabled": sorted(custom_tools.disabled()),
+        "custom": custom_tools.list_custom(),
+    }
+
+
+# ---------------- 工具与技能的"自由度"接口 ----------------
+#
+# 主流核对：dsh / ZCode 的工具与技能都是代码/文件注册，界面上只能看不能改。
+# 这里的增删改是用户明确要求的特化（2026-12-01），落盘仍然是最朴素的
+# 文件（data/tools/*.json、技能目录的 SKILL.md），手改文件同样生效。
+
+@app.get("/api/tools/manage")
+def tools_manage():
+    return {
+        "disabled": sorted(custom_tools.disabled()),
+        "custom": custom_tools.list_custom(),
+        "customDir": str(custom_tools.dir_()),
+        "risks": "自定义工具按风险 2 处理（每次调用都要审批）",
+    }
+
+
+@app.post("/api/tools/disabled")
+async def tools_disable(request: Request):
+    body = await request.json()
+    names = body.get("names")
+    if not isinstance(names, list):
+        raise HTTPException(status_code=400, detail="names 必须是数组")
+    return {"disabled": sorted(custom_tools.set_disabled(names))}
+
+
+@app.post("/api/tools/custom")
+async def tools_custom_save(request: Request):
+    body = await request.json()
+    try:
+        item = custom_tools.save(body)
+    except custom_tools.ToolError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"tool": item, "tools": custom_tools.list_custom()}
+
+
+@app.delete("/api/tools/custom/{name}")
+def tools_custom_delete(name: str):
+    try:
+        ok = custom_tools.delete(name)
+    except custom_tools.ToolError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": ok, "tools": custom_tools.list_custom()}
+
+
+@app.get("/api/skills")
+def skills_list():
+    items = skills.list_skills()
+    return {
+        "skills": [
+            {
+                "name": i["name"],
+                "description": i["description"],
+                "scope": i["scope"],
+                "path": i["path"],
+                "size": len(i.get("body") or ""),
+            }
+            for i in items
+        ],
+        "scopes": [
+            {"id": "workspace", "label": "当前工作区", "dir": str(paths.workspace_root() / ".c4e" / "skills")},
+            {"id": "global", "label": "全局（所有分组）", "dir": str(Path(settings.sqlite_path).parent / "skills")},
+        ],
+    }
+
+
+@app.get("/api/skills/one")
+def skills_read(name: str, scope: str | None = None):
+    for i in skills.list_skills():
+        if i["name"] == name and (not scope or i["scope"] == scope):
+            return {"skill": i}
+    raise HTTPException(status_code=404, detail="没有这个技能")
+
+
+@app.put("/api/skills")
+async def skills_save(request: Request):
+    body = await request.json()
+    try:
+        item = skills.save_skill(
+            str(body.get("name") or ""),
+            str(body.get("description") or ""),
+            str(body.get("body") or ""),
+            str(body.get("scope") or "global"),
+            body.get("previous") or None,
+        )
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"skill": item, "skills": skills.list_skills()}
+
+
+@app.delete("/api/skills")
+def skills_delete(name: str, scope: str = "global"):
+    try:
+        ok = skills.delete_skill(name, scope)
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": ok, "skills": skills.list_skills()}
 
 
 # ---------------- 分组（= 项目文件夹） ----------------
@@ -326,6 +432,156 @@ def delete_agent(name: str, scope: str = "user", groupId: str | None = None):
     except agents_store.AgentError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, "removed": removed}
+
+
+# ---------------- 账户 ----------------
+#
+# 主流核对：ZCode 有 OAuth 登录（订阅与云能力），但本地 Agent 不登录也能用；DSH 没有
+# 账号概念。所以这里是"身份 + 本机多用户"，默认不拦截请求，`auth.required` 打开后
+# 才要求登录——把本地工具变成必须注册才能打开，是主流里没有的倒退。
+
+COOKIE = "c4e_token"
+# 免登录白名单：登录页自己要能读状态、能注册登录
+PUBLIC_API = {
+    "/api/auth/state",
+    "/api/auth/login",
+    "/api/auth/register",
+    "/api/auth/logout",
+    # 应急解锁：自己按回环地址校验，必须在门禁之外，否则锁死时连它都进不去
+    "/api/auth/unlock",
+}
+PUBLIC_PREFIX = ("/api/health", "/docs", "/openapi.json", "/redoc")
+
+
+def _token(request: Request) -> str | None:
+    """令牌来源：优先 Authorization: Bearer（脚本/测试用），其次 HttpOnly Cookie。
+
+    为什么还要 Cookie：前端有几十处 fetch，统一加 header 就得改每一处；
+    Cookie 同源自动携带，登录一次全局生效，也不会被 XSS 读到（HttpOnly）。
+    """
+    raw = request.headers.get("authorization") or ""
+    if raw.lower().startswith("bearer "):
+        return raw[7:].strip() or None
+    return request.cookies.get(COOKIE)
+
+
+def _me(request: Request) -> dict[str, Any] | None:
+    return auth.user_of(_token(request))
+
+
+def _set_cookie(resp: JSONResponse, token: str) -> JSONResponse:
+    resp.set_cookie(
+        COOKIE,
+        token,
+        max_age=auth.TOKEN_TTL,
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return resp
+
+
+@app.middleware("http")
+async def auth_gate(request: Request, call_next):
+    """只在开启 `auth.required` 时生效；关着时这一层等于不存在。"""
+    path = request.url.path
+    if not path.startswith("/api/") or path in PUBLIC_API or path.startswith(PUBLIC_PREFIX):
+        return await call_next(request)
+    try:
+        required = bool(settings_store.values().get("auth.required"))
+    except Exception:  # noqa: BLE001 - 设置读不出来时不能把整个站锁死
+        required = False
+    if not required:
+        return await call_next(request)
+    if _me(request):
+        return await call_next(request)
+    return JSONResponse({"detail": "需要登录", "needLogin": True}, status_code=401)
+
+
+@app.get("/api/auth/state")
+def auth_state(request: Request):
+    """登录页与头像菜单的唯一数据源：有没有账户、我是谁、是否强制登录。"""
+    try:
+        users = auth.list_users()
+        need = bool(settings_store.values().get("auth.required"))
+    except Exception as exc:  # noqa: BLE001
+        return {"users": [], "me": None, "required": False, "error": str(exc)}
+    me = _me(request)
+    return {
+        "users": [{"name": u["name"], "display": u["display"], "avatar": u["avatar"]} for u in users],
+        "count": len(users),
+        "me": me,
+        "required": need,
+        # 还没有任何账户：前端显示"创建第一个账户"而不是"登录"
+        "firstRun": len(users) == 0,
+    }
+
+
+@app.post("/api/auth/register")
+async def auth_register(request: Request):
+    body = await request.json()
+    try:
+        user, token = auth.register(
+            str(body.get("name") or ""),
+            str(body.get("password") or ""),
+            str(body.get("display") or ""),
+        )
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _set_cookie(JSONResponse({"user": user}), token)
+
+
+@app.post("/api/auth/unlock")
+def auth_unlock(request: Request):
+    """本机应急解锁：关掉"必须登录"。
+
+    为什么需要它：一旦打开强制登录又没有有效会话（清了 Cookie、换了浏览器），
+    设置接口自己也被 401 拦住，就把自己永久锁在门外了。主流做法是留一个本地
+    后门（CLI / localhost 免鉴权），这里照同样的思路，但只允许本机回环地址，
+    而且只能关不能开——远程访问者不可能用它提权。
+    """
+    host = (request.client.host if request.client else "") or ""
+    if host not in ("127.0.0.1", "::1", "localhost"):
+        raise HTTPException(status_code=403, detail="只允许本机操作")
+    settings_store.update({"auth.required": False})
+    return {"ok": True, "required": False}
+
+
+@app.post("/api/auth/login")
+async def auth_login(request: Request):
+    body = await request.json()
+    try:
+        user, token = auth.login(str(body.get("name") or ""), str(body.get("password") or ""))
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _set_cookie(JSONResponse({"user": user}), token)
+
+
+@app.post("/api/auth/logout")
+def auth_logout(request: Request):
+    auth.logout(_token(request))
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(COOKIE, path="/")
+    return resp
+
+
+@app.post("/api/auth/profile")
+async def auth_profile(request: Request):
+    me = _me(request)
+    if not me:
+        raise HTTPException(status_code=401, detail="需要登录")
+    body = await request.json()
+    try:
+        user = auth.update(
+            me["id"],
+            display=body.get("display"),
+            avatar=body.get("avatar"),
+            pwd=body.get("password"),
+            old_pwd=body.get("oldPassword"),
+        )
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"user": user}
 
 
 # ---------------- 会话 ----------------
@@ -644,6 +900,49 @@ async def put_settings(request: Request):
     if out.get("mcp.servers") != before:
         asyncio.get_running_loop().run_in_executor(None, _mcp_boot)
     return {"settings": db.load_settings(), "values": out}
+
+
+# ---------------- 工作流（用户特化） ----------------
+#
+# dsh / ZCode 都没有"用户可编排的 workflow"，这是用户明确要求的特化。
+# 定义在 data/workflows/*.json，每步一个子代理串行执行，{{input}} / {{prev}} 可引用。
+
+@app.get("/api/workflows")
+def workflows_list():
+    return {"workflows": workflows.list_workflows(), "dir": str(workflows.dir_())}
+
+
+@app.put("/api/workflows")
+async def workflows_save(request: Request):
+    body = await request.json()
+    try:
+        item = workflows.save(body)
+    except workflows.WorkflowError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"workflow": item, "workflows": workflows.list_workflows()}
+
+
+@app.delete("/api/workflows/{name}")
+def workflows_delete(name: str):
+    try:
+        ok = workflows.delete(name)
+    except workflows.WorkflowError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": ok, "workflows": workflows.list_workflows()}
+
+
+@app.post("/api/workflows/{name}/run")
+def workflows_run(name: str, request: Request, body: dict[str, Any] | None = None):
+    """同步跑一遍：每步一次模型调用，返回每步产出。
+
+    用同步 def（不是 async）：FastAPI 会把它丢到线程池，不阻塞事件循环，
+    也不会让 SSE 流卡住——工作流跑的时候主对话照样能继续聊。
+    """
+    payload = body or {}
+    try:
+        return workflows.run(name, str(payload.get("input") or ""))
+    except workflows.WorkflowError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 # ---------------- Hooks（生命周期钩子） ----------------

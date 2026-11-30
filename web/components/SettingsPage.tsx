@@ -8,10 +8,14 @@ import type { GroupMeta, SessionMeta } from "./useSessions";
 import { Icon, type IconName } from "./icons";
 import AutomationsSection from "./AutomationPage";
 import AgentsSection from "./AgentsSection";
+import ToolsSection from "./ToolsSection";
+import SkillsSection from "./SkillsSection";
+import WorkflowsSection from "./WorkflowsSection";
 
 export type SettingsSection =
   | "general" | "appearance" | "models" | "shortcuts"
-  | "personalization" | "behavior" | "subagents" | "memory" | "context" | "permissions" | "web"
+  | "personalization" | "behavior" | "subagents" | "tools" | "skills" | "workflows" | "loop"
+  | "memory" | "context" | "permissions" | "web"
   | "automations" | "mcp" | "hooks" | "usage";
 
 type Item = {
@@ -31,6 +35,10 @@ export const SETTINGS_ITEMS: Item[] = [
   { id: "personalization", label: "个性化", icon: "sparkle", desc: "助手风格与自定义指令", group: "Agent 能力" },
   { id: "behavior", label: "行为与工具", icon: "wrench", desc: "工具策略、提问与思考展示", group: "Agent 能力" },
   { id: "subagents", label: "子智能体", icon: "sparkle", desc: "代理清单：提示词、工具边界、模型与步数上限", group: "Agent 能力" },
+  { id: "tools", label: "工具", icon: "terminal", desc: "开关任意工具，或写一个自己的命令行工具", group: "Agent 能力" },
+  { id: "skills", label: "技能", icon: "layers", desc: "新建 / 编辑 / 删除 SKILL.md 说明书", group: "Agent 能力" },
+  { id: "workflows", label: "工作流", icon: "chart", desc: "把几步子智能体任务串成一条可重跑的流水线", group: "Agent 能力" },
+  { id: "loop", label: "内核与循环", icon: "cpu", desc: "单轮步数上限；换 Loop 需要改内核（见说明）", group: "Agent 能力" },
   { id: "memory", label: "记忆", icon: "layers", desc: "全局 / 组内 / 单次对话三层记忆，可读可改", group: "Agent 能力" },
   { id: "context", label: "上下文与压缩", icon: "frame", desc: "窗口预算、压缩方式、大结果落盘", group: "Agent 能力" },
   { id: "permissions", label: "权限与沙箱", icon: "shield", desc: "只读 / 工作区写入 / 完全访问，审批与命令拒绝列表", group: "Agent 能力" },
@@ -842,6 +850,71 @@ export default function SettingsPage({
                   groupName={groups.find((g) => g.id === currentGroupId)?.name}
                   onToast={onToast}
                 />
+              </Card>
+            </>
+          )}
+
+          {section === "tools" && (
+            <>
+              <Card title="工具清单">
+                <ToolsSection onToast={onToast} />
+              </Card>
+              <Card title="说明">
+                <div className="zc-empty">
+                  关掉的工具只是不再出现在模型的工具表里（实现没删，随时开回来）。
+                  自定义工具的落盘是 <code className="mcp-inline">data/tools/*.json</code>，
+                  执行走和工作台「运行命令」同一条通道，按高风险审批。
+                </div>
+              </Card>
+            </>
+          )}
+
+          {section === "skills" && (
+            <Card title="技能">
+              <SkillsSection onToast={onToast} />
+            </Card>
+          )}
+
+          {section === "workflows" && (
+            <>
+              <Card title="工作流">
+                <WorkflowsSection onToast={onToast} />
+              </Card>
+              <Card title="说明">
+                <div className="zc-empty">
+                  每一步都是一个独立子智能体：看不到主对话，只回一份报告；
+                  下一步可以引用上一步的报告（<code className="mcp-inline">{"{{prev}}"}</code>）。
+                  这是用户特化——dsh / ZCode 都没有用户可编排的 workflow。
+                </div>
+              </Card>
+            </>
+          )}
+
+          {section === "loop" && (
+            <>
+              <Card title="循环策略">
+                <ParamRows
+                  items={schema.filter((i) => i.group === "loop")}
+                  values={params}
+                  onChange={saveParam}
+                />
+                <div className="mem-hint">
+                  改完下一轮生效。这一项直接进 LangGraph 的 recursion_limit：
+                  到顶就收尾交结果，不会无限跑。
+                </div>
+              </Card>
+              <Card title="换 Loop（诚实说明）">
+                <div className="zc-empty">
+                  dsh 的 agent-loop 是一个独立 npm 包（<code className="mcp-inline">@deepseek-ai/dsh-agent-loop</code>），
+                  由 <code className="mcp-inline">bundle/base</code> 装配，换 Loop = 换一个包；
+                  ZCode 也是插件式内核。
+                  <br />
+                  本项目是单体内核（LangGraph + create_agent），<b>做不到换包</b>。
+                  这里给的是"循环策略可配"：步数上限、工具结果截断、上下文压缩阈值、
+                  每轮前后的 Hooks——这些都是真正接进循环的旋钮，不是装饰。
+                  想要"换内核"，正确做法是新增一个 provider（另起一个运行时，用同一套事件协议），
+                  而不是在设置里放一个假装能换的开关。
+                </div>
               </Card>
             </>
           )}

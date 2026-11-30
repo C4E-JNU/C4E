@@ -21,7 +21,24 @@ type Props = {
   output?: unknown;
   state?: string;
   errorText?: string;
+  /** 卡片里出现的文件路径都点得开：走和右侧产物一样的悬浮窗 */
+  onOpenFile?: (path: string) => void;
 };
+
+/** 工具输出里的路径是"相对于它自己搜的目录"，点开前要拼回工作区相对路径 */
+function norm(p: string): string {
+  return p.replace(/^\.\//, "").replace(/\\/g, "/");
+}
+function joinPath(dir: string, rel: string): string {
+  const d = norm(dir || ".").replace(/\/+$/, "");
+  const r = norm(rel);
+  if (!d || d === ".") return r;
+  return `${d}/${r}`;
+}
+/** "test_a.png  (656 B)" → "test_a.png" */
+function stripSize(line: string): string {
+  return line.replace(/\s+\(\d+ B\)\s*$/, "").trim();
+}
 
 // 意图 → 图标名。以前这里是 ">_" "±" "⌕" 这类字符，字号一改就大小不一
 const ICON: Record<string, IconName> = {
@@ -97,7 +114,7 @@ function summarize(intent: string, input: Record<string, unknown>): string {
   }
 }
 
-export default function ToolCard({ name, spec, input, output, state, errorText }: Props) {
+export default function ToolCard({ name, spec, input, output, state, errorText, onOpenFile }: Props) {
   const intent = spec?.intent || "generic";
   const label = spec?.label || name;
   const args = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
@@ -129,7 +146,13 @@ export default function ToolCard({ name, spec, input, output, state, errorText }
         const after = str(args.new).replace(/\n+$/, "").split("\n");
         return (
           <>
-            {str(args.path) && <div className="tc-path">{str(args.path)}</div>}
+            {str(args.path) && (
+              onOpenFile ? (
+                <button type="button" className="tc-path as-btn" onClick={() => onOpenFile(norm(str(args.path)))}>
+                  {str(args.path)}
+                </button>
+              ) : <div className="tc-path">{str(args.path)}</div>
+            )}
             <pre className="tc-pre tc-del">
               {before.slice(0, limit).map((l) => `- ${l}`).join("\n")}
             </pre>
@@ -143,7 +166,13 @@ export default function ToolCard({ name, spec, input, output, state, errorText }
       const lines = content.replace(/\n+$/, "").split("\n");
       return (
         <>
-          {str(args.path) && <div className="tc-path">{str(args.path)}</div>}
+          {str(args.path) && (
+            onOpenFile ? (
+              <button type="button" className="tc-path as-btn" onClick={() => onOpenFile(norm(str(args.path)))}>
+                {str(args.path)}
+              </button>
+            ) : <div className="tc-path">{str(args.path)}</div>
+          )}
           <pre className="tc-pre tc-add">
             {lines.slice(0, limit).map((l, i) => `+ ${l}`).join("\n")}
             {lines.length > limit && `\n…还有 ${lines.length - limit} 行`}
@@ -162,7 +191,18 @@ export default function ToolCard({ name, spec, input, output, state, errorText }
             if (!m) return <div key={i} className="tc-hit-dim">{line}</div>;
             return (
               <div key={i} className="tc-hit">
-                <span className="tc-hit-at">{m[1]}:{m[2]}</span>
+                {onOpenFile ? (
+                  <button
+                    type="button"
+                    className="tc-hit-at as-btn"
+                    title={`打开 ${m[1]}`}
+                    onClick={() => onOpenFile(joinPath(str(args.path), m[1]))}
+                  >
+                    {m[1]}:{m[2]}
+                  </button>
+                ) : (
+                  <span className="tc-hit-at">{m[1]}:{m[2]}</span>
+                )}
                 <span className="tc-hit-txt">{m[3]}</span>
               </div>
             );
@@ -173,14 +213,41 @@ export default function ToolCard({ name, spec, input, output, state, errorText }
 
     if (intent === "read") {
       const lines = outputText.split("\n");
+      // 列目录 / glob 的每一行本身就是一个文件：点行即打开（和右侧产物一致）。
+      // 其他读取类工具的参数路径已在头部给了"打开"，正文保持纯文本更像日志。
+      const listDir = args.path ? str(args.path) : ".";
+      const isList = name === "files_list" || name === "files_glob";
       return (
         <div className="tc-code">
-          {lines.slice(0, limit).map((line, i) => (
-            <div key={i} className="tc-code-row">
-              <span className="tc-ln">{i + 1}</span>
-              <span className="tc-lt">{line.replace(/^\s*\d+\s{2}/, "")}</span>
-            </div>
-          ))}
+          {lines.slice(0, limit).map((line, i) => {
+            const body = line.replace(/^\s*\d+\s{2}/, "");
+            if (!onOpenFile || !isList || !body.trim()) {
+              return (
+                <div key={i} className="tc-code-row">
+                  <span className="tc-ln">{i + 1}</span>
+                  <span className="tc-lt">{body}</span>
+                </div>
+              );
+            }
+            // files_list: "F  name (n B)" / "D  dir"；files_glob: "path (n B)"
+            const mList = /^([FD])\s{2}(.+)$/.exec(body);
+            const isDir = mList ? mList[1] === "D" : false;
+            const raw = stripSize(mList ? mList[2] : body);
+            const target = joinPath(listDir, raw);
+            return (
+              <div key={i} className="tc-code-row">
+                <span className="tc-ln">{i + 1}</span>
+                <button
+                  type="button"
+                  className={`tc-lt as-btn${isDir ? " dir" : ""}`}
+                  title={isDir ? `${target}（文件夹）` : `在悬浮窗里打开 ${target}`}
+                  onClick={() => onOpenFile(target)}
+                >
+                  {body}
+                </button>
+              </div>
+            );
+          })}
           {lines.length > limit && <div className="tc-more">…还有 {lines.length - limit} 行</div>}
         </div>
       );
@@ -253,7 +320,7 @@ export default function ToolCard({ name, spec, input, output, state, errorText }
       return <div className="md-view"><MessageText text={outputText} /></div>;
     }
     return <pre className="tc-pre">{outputText.slice(0, 4000) || (running ? "调用中…" : "")}</pre>;
-  }, [intent, args, outputText, running, full]);
+  }, [intent, args, outputText, running, full, name, onOpenFile]);
 
   const hasBody =
     Boolean(outputText) || running || intent === "terminal" || intent === "diff" || intent === "todo";
@@ -270,6 +337,17 @@ export default function ToolCard({ name, spec, input, output, state, errorText }
         <span className="tc-label">{label}</span>
         {intent === "mcp" && spec?.hint && <span className="tc-mcp-src">{spec.hint}</span>}
         {summary && <span className="tc-sum">{summary}</span>}
+        {onOpenFile && (intent === "diff" || intent === "read" || intent === "generic") && str(args.path) && (
+          <button
+            type="button"
+            className="tc-open"
+            title={`在悬浮窗里打开 ${str(args.path)}`}
+            onClick={(e) => { e.stopPropagation(); onOpenFile(norm(str(args.path))); }}
+          >
+            <Icon name="file" size={11} />
+            打开
+          </button>
+        )}
         {spec?.risk === "2" && <span className="tc-risk" title="可执行任意代码，默认需要授权">高风险</span>}
         <span className="tc-state">
           {running ? <span className="tc-dot run" title="执行中" /> :
