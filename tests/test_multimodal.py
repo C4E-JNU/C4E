@@ -90,7 +90,7 @@ def test_to_langchain_messages_with_image(monkeypatch, tmp_path):
         {"type": "data-image", "data": {
             "image": ref.path, "mediaType": ref.media_type, "name": ref.name}},
     ]}]
-    lc = agent.to_langchain_messages(msgs, workspace=str(tmp_path / "ws"), supports_image=True)
+    lc = agent.to_langchain_messages(msgs, workspace=str(tmp_path / "ws"))
     assert len(lc) == 1
     content = lc[0].content
     assert content[0] == {"type": "text", "text": "这张图是什么"}
@@ -98,18 +98,31 @@ def test_to_langchain_messages_with_image(monkeypatch, tmp_path):
     assert content[1]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
-def test_non_vision_model_gets_placeholder(monkeypatch, tmp_path):
+def test_default_multimodal_sends_image(monkeypatch, tmp_path):
+    """用户特化：默认多模态，不再按模型名猜能力。"""
     _setup(monkeypatch, tmp_path)
     data = _png()
     ref = media.save_image(tmp_path / "ws", data)
     msgs = [{"role": "user", "parts": [
-        {"type": "text", "text": "描述一下"},
         {"type": "data-image", "data": {"image": ref.path, "mediaType": ref.media_type}},
     ]}]
-    lc = agent.to_langchain_messages(msgs, workspace=str(tmp_path / "ws"), supports_image=False)
+    lc = agent.to_langchain_messages(msgs, workspace=str(tmp_path / "ws"))
+    assert any(b["type"] == "image_url" for b in lc[0].content)
+
+
+def test_ocr_fallback_replaces_image_with_text(monkeypatch, tmp_path):
+    """OCR 降级（用户特化）：image_as_text 里的引用换成文字块。"""
+    _setup(monkeypatch, tmp_path)
+    data = _png()
+    ref = media.save_image(tmp_path / "ws", data)
+    msgs = [{"role": "user", "parts": [
+        {"type": "data-image", "data": {"image": ref.path, "mediaType": ref.media_type}},
+    ]}]
+    lc = agent.to_langchain_messages(msgs, workspace=str(tmp_path / "ws"),
+                                     image_as_text={ref.path: "[图片 OCR 文字]"})
     content = lc[0].content
-    assert all(b["type"] == "text" for b in content)  # 没有 image_url
-    assert any("image omitted" in b["text"] for b in content)
+    text = content if isinstance(content, str) else content[0]["text"]
+    assert "[图片 OCR 文字]" in text
 
 
 def test_missing_image_degrades_to_text(monkeypatch, tmp_path):
@@ -117,7 +130,7 @@ def test_missing_image_degrades_to_text(monkeypatch, tmp_path):
     msgs = [{"role": "user", "parts": [
         {"type": "data-image", "data": {"image": ".c4e/images/nope.png"}},
     ]}]
-    lc = agent.to_langchain_messages(msgs, workspace=str(tmp_path / "ws"), supports_image=True)
+    lc = agent.to_langchain_messages(msgs, workspace=str(tmp_path / "ws"))
     assert lc[0].content == "[图片不存在或已删除：图片（.c4e/images/nope.png）]"
 
 
@@ -157,3 +170,85 @@ def test_upload_image_endpoint(monkeypatch, tmp_path):
         "file": ("evil.png", b"<script>x</script>", "image/png"),
     })
     assert "error" in bad.json()
+
+
+# ---------------- OCR 降级（用户特化） ----------------
+
+def test_ocr_error_detection_is_narrow():
+    from app import ocr
+    assert ocr.is_image_unsupported(Exception("image_url is not supported"))
+    assert ocr.is_image_unsupported(Exception("Model does not support image input"))
+    assert ocr.is_image_unsupported(Exception("UNSUPPORTED_CONTENT: image"))
+    # 其他错误不能误判成能力问题
+    assert not ocr.is_image_unsupported(Exception("connection timeout"))
+    assert not ocr.is_image_unsupported(Exception("insufficient quota"))
+    assert not ocr.is_image_unsupported(Exception("content policy violation"))
+
+
+def test_ocr_available_and_fallback_text():
+    from app import ocr
+    assert ocr.available() is True  # rapidocr-onnxruntime 已装
+    ok_text = ocr.build_fallback_text("chart.png", "第一章\n销售额 100", True)
+    assert "OCR" in ok_text and "销售额 100" in ok_text
+    no_text = ocr.build_fallback_text("pure.png", "", True)
+    assert "未识别出文字" in no_text
+    failed = ocr.build_fallback_text("x.png", "", False)
+    assert "image omitted" in failed
+
+
+def test_ocr_real_recognizes_text(monkeypatch, tmp_path):
+    """真实 OCR：渲染一张带字的图，识别出的文字非空。用 Pillow 若可用，否则跳过。"""
+    from app import ocr
+    import importlib.util
+    if not importlib.util.find_spec("PIL"):
+        pytest.skip("Pillow 未安装，跳过真实 OCR 测试")
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", (240, 60), "white")
+    draw = ImageDraw.Draw(img)
+    draw.text((10, 20), "HELLO OCR", fill="black")
+    buf = __import__("io").BytesIO()
+    img.save(buf, format="PNG")
+    text, ok = ocr.image_to_text(buf.getvalue())
+    assert ok is True
+    assert "HELLO" in text.upper()
+
+
+# ---------------- OCR 降级（用户特化） ----------------
+
+def test_ocr_error_detection_is_narrow():
+    from app import ocr
+    assert ocr.is_image_unsupported(Exception("image_url is not supported"))
+    assert ocr.is_image_unsupported(Exception("Model does not support image input"))
+    assert ocr.is_image_unsupported(Exception("UNSUPPORTED_CONTENT: image"))
+    # 其他错误不能误判成能力问题
+    assert not ocr.is_image_unsupported(Exception("connection timeout"))
+    assert not ocr.is_image_unsupported(Exception("insufficient quota"))
+    assert not ocr.is_image_unsupported(Exception("content policy violation"))
+
+
+def test_ocr_available_and_fallback_text():
+    from app import ocr
+    assert ocr.available() is True  # rapidocr-onnxruntime 已装
+    ok_text = ocr.build_fallback_text("chart.png", "第一章\n销售额 100", True)
+    assert "OCR" in ok_text and "销售额 100" in ok_text
+    no_text = ocr.build_fallback_text("pure.png", "", True)
+    assert "未识别出文字" in no_text
+    failed = ocr.build_fallback_text("x.png", "", False)
+    assert "image omitted" in failed
+
+
+def test_ocr_real_recognizes_text(monkeypatch, tmp_path):
+    """真实 OCR：渲染一张带字的图，识别出的文字非空。用 Pillow 若可用，否则跳过。"""
+    from app import ocr
+    import importlib.util
+    if not importlib.util.find_spec("PIL"):
+        pytest.skip("Pillow 未安装，跳过真实 OCR 测试")
+    from PIL import Image, ImageDraw
+    img = Image.new("RGB", (240, 60), "white")
+    draw = ImageDraw.Draw(img)
+    draw.text((10, 20), "HELLO OCR", fill="black")
+    buf = __import__("io").BytesIO()
+    img.save(buf, format="PNG")
+    text, ok = ocr.image_to_text(buf.getvalue())
+    assert ok is True
+    assert "HELLO" in text.upper()

@@ -262,7 +262,11 @@ SCHEMA: list[dict[str, Any]] = [
     {
         "key": "model.name", "group": "model", "kind": "enum",
         "label": "对话模型",
-        "options": [["deepseek-chat", "deepseek-chat"], ["deepseek-reasoner", "deepseek-reasoner"]],
+        "options": [
+            ["deepseek-chat", "deepseek-chat"],
+            ["deepseek-reasoner", "deepseek-reasoner"],
+            ["deepseek-v4.1-flash", "deepseek-v4.1-flash（多模态）"],
+        ],
         "desc": "改完下一轮生效；正在生成的这一轮不受影响。",
     },
     {

@@ -17,7 +17,6 @@
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import sqlite3
 import threading
@@ -278,7 +277,7 @@ def rebuild_thread_from_events(session_id: str) -> None:
                     content.append({"type": "text", "text": text})
                 for p in images:
                     content.append(_image_part_to_block(
-                        p, workspace=str(paths.current_cwd()), supports_image=_supports_image()
+                        p, workspace=str(paths.current_cwd())
                     ))
                 lc.append(HumanMessage(content=content))
             elif text:
@@ -318,33 +317,18 @@ def rebuild_thread_from_events(session_id: str) -> None:
     agent.update_state(config, {"messages": lc})
 
 
-def _supports_image(model_name: str | None = None) -> bool:
-    """模型能力判定：唯一入口，主流是"按模型声明的输入模态决定"。
-
-    我们接的是 DeepSeek，deepseek-chat 当前非视觉；显式带 vision 字样的模型
-    （或用户在设置里切的视觉模型）才允许图片。判不准时按保守口径（不放行），
-    因为强行给非视觉模型发 image_url 会 400，整轮白费。
-    """
-    name = (model_name or str(settings_store.values().get("model.name") or "")).lower()
-    return "vision" in name or "vl" in name or "image" in name or "4o" in name or "claude" in name
-
-
-def _image_part_to_block(p: dict, *, workspace: str | None = None,
-                         supports_image: bool = True) -> dict:
+def _image_part_to_block(p: dict, *, workspace: str | None = None) -> dict:
     """中立 image part → 唯一的 provider 适配点（OpenAI-compatible image_url）。
 
-    主流两家都把 provider wire 收口在一个 adapter（dsh serialize.ts:74-79、
-    ZCode transform.ts:535-545）；我们这里只拼一次，不让 image_url 散到别处。
-    非视觉模型按 dsh 的占位文本语义（content.ts:79-82），不硬塞图片。
+    ⚠️ 能力判断已按用户特化删除（2026-11-30）：主流 dsh/ZCode 用模型能力元数据
+    白名单，且明令禁止"按 modelId 猜能力"；用户明确要求"大部分模型都是多模态，
+    不需要特地代码分析，通常默认多模态，次选 OCR"——所以这里**默认发图片**，
+    只有 provider 明确拒绝时才由 chat 层走 OCR 降级（app/ocr.py）。
+    模型名猜测（vision/vl/4o 字符串匹配）已删除：它会把 deepseek-v4.1-flash
+    这类不带关键字的多模态模型误判成纯文本。
     """
     ref = p.get("image") or p.get("path") or ""
     name = p.get("name") or "图片"
-    if not supports_image:
-        digest = hashlib.sha256(str(ref).encode("utf-8")).hexdigest()[:8]
-        return {
-            "type": "text",
-            "text": f"[image omitted because this model accepts text only; attachment sha256:{digest}]（{name}）",
-        }
     root = workspace or paths.current_cwd()
     data = media.resolve_image(root, {"path": ref}) if isinstance(ref, str) and ref else None
     if not data:
@@ -357,16 +341,18 @@ def _image_part_to_block(p: dict, *, workspace: str | None = None,
 
 
 def to_langchain_messages(ui_messages: list[dict], *, workspace: str | None = None,
-                          supports_image: bool | None = None) -> list:
+                          image_as_text: dict[str, str] | None = None) -> list:
     """AI SDK UIMessage[] → LangChain messages。
 
     AI SDK 发来的每条消息形如 {role, parts:[{type:'text', text:'...'}]}。
-    图片 part 是中立结构 {type:'image', image:'<工作区路径>', mediaType, name}，
+    图片 part 是中立结构 {type:'data-image', data:{image:'<工作区引用>', ...}}，
     在 _image_part_to_block 里统一转成 provider 格式；工具轨迹由服务端生成，
     不信任前端传回的工具消息。
+
+    image_as_text（用户特化）：{图片引用: OCR 文本}——provider 拒绝图片后，
+    chat 层 OCR 一遍再重发时传进来，把对应图片换成文字块。
     """
-    if supports_image is None:
-        supports_image = _supports_image()
+    image_as_text = image_as_text or {}
     out = []
     for m in ui_messages:
         role = m.get("role")
@@ -384,8 +370,11 @@ def to_langchain_messages(ui_messages: list[dict], *, workspace: str | None = No
             if text.strip():
                 content.append({"type": "text", "text": text})
             for p in images:
-                content.append(_image_part_to_block(p, workspace=workspace,
-                                                    supports_image=supports_image))
+                ref = str(p.get("image") or p.get("path") or "")
+                if ref in image_as_text:
+                    content.append({"type": "text", "text": image_as_text[ref]})
+                else:
+                    content.append(_image_part_to_block(p, workspace=workspace))
             # 只有一条纯文本块时用字符串（兼容既有纯文本链路）；有图片块
             # （含非视觉降级文本）时用块列表，不能把降级信息丢掉。
             plain = len(content) == 1 and content[0]["type"] == "text"
@@ -398,14 +387,15 @@ def to_langchain_messages(ui_messages: list[dict], *, workspace: str | None = No
 
 
 def stream_events(agent, ui_messages: list[dict], session_id: str,
-                  workspace: str | None = None):
+                  workspace: str | None = None, image_as_text: dict[str, str] | None = None):
     """同步事件流生成器：把 LangGraph 的 stream 事件吐给上层翻译协议。
 
     thread_id = session_id 是生产级多轮的关键——同一会话续接，不同会话隔离。
     workspace 用于把中立图片引用读回字节（adapter 层），缺省回落当前 cwd。
     """
     config = {"configurable": {"thread_id": session_id}}
-    inputs = {"messages": to_langchain_messages(ui_messages, workspace=workspace)}
+    inputs = {"messages": to_langchain_messages(ui_messages, workspace=workspace,
+                                                image_as_text=image_as_text)}
     # stream_mode="messages" 产出 (chunk, meta) 二元组：
     #   chunk 是 AIMessageChunk / ToolMessage，meta 带 langgraph_node。
     # 协议翻译器靠这三类信号区分「工具调用 / 工具结果 / 文本增量」。

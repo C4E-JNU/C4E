@@ -210,9 +210,16 @@ workspace/          默认工作区（分组目录建在它下面）
     按 sha256 去重（不进快照、不污染产物）、每条最多 8 张 / 单张 20MiB。前端用 AI SDK v7
     的自定义 data part（`data-image`，同 `data-subagent`）传**工作区引用而不是 base64**；
     `app/agent.py` 的 `_image_part_to_block` 是唯一 adapter，读盘转 OpenAI-compatible
-    `image_url` data URL，不让 provider wire 散到组件里。非视觉模型按 dsh 的占位文本语义
-    降级（`[image omitted ...]`），不硬发 400；图片作为 `part/image` 事件落日志，刷新后
-    能从引用派生出缩略图。
+    `image_url` data URL，不让 provider wire 散到组件里。图片作为 `part/image` 事件落日志，
+    刷新后能从引用派生出缩略图。
+
+    **能力判断是用户特化，不是主流**（2026-11-30 用户明确指示）：主流 dsh/ZCode 用模型
+    能力元数据白名单（默认纯文本），且明令禁止从 modelId 猜能力；用户指出"大部分模型都是
+    多模态，不需要特地代码分析，通常默认多模态，次选 OCR"——实测证实：`deepseek-chat`
+    在去掉名字猜测、默认直发图片后**确实能描述图片内容**。所以这里不猜模型名、默认多模态，
+    只有 provider 明确报"不支持图片"时才走 `app/ocr.py` 的 OCR 降级重试（RapidOCR，
+    纯 Python + ONNX 延迟加载）。两家主流都没有 OCR 兜底、也禁止失败后重试，这一条是明确
+    偏离主流的特化，面试要讲清楚。可选模型含 `deepseek-v4.1-flash`（多模态）。
 
 ## 当前能力边界
 
@@ -233,7 +240,7 @@ Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 77 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 81 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 

@@ -50,7 +50,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app import checkpoints, context as ctx_util, hooks
-from app import db, events, memory, paths, present, permissions, search, snapshot, web
+from app import db, events, media, memory, ocr, paths, present, permissions, search, snapshot, web
 from app import mcp, settings_store, subagent
 from app.agent import get_agent, rebuild_thread_from_events, stream_events
 from app.config import settings
@@ -972,15 +972,55 @@ async def _async_frames(
         semit = subagent.set_emitter(
             lambda frame: loop.call_soon_threadsafe(q.put_nowait, frame)
         )
-        try:
-            # 只传本轮新消息：历史由 checkpointer 按 thread_id 自动恢复，
-            # 全量重传会导致消息重复——这是多轮 Agent 最常见的坑。
-            raw = stream_events(agent, messages[-1:], session_id, workspace=workspace)
+
+        def emit_stream(image_as_text: dict[str, str] | None = None) -> bool:
+            """跑一轮模型流并把帧推进队列。返回是否吐过实质内容帧。
+
+            只传本轮新消息：历史由 checkpointer 按 thread_id 自动恢复，
+            全量重传会导致消息重复——这是多轮 Agent 最常见的坑。
+            """
+            raw = stream_events(agent, messages[-1:], session_id,
+                                workspace=workspace, image_as_text=image_as_text)
+            saw = False
             for frame in translate(raw):
+                if '"text-delta"' in frame or '"tool-input-available"' in frame:
+                    saw = True
                 loop.call_soon_threadsafe(q.put_nowait, frame)
+            return saw
+
+        try:
+            emit_stream()
         except Exception as exc:
-            err = json.dumps({"type": "error", "errorText": str(exc)}, ensure_ascii=False)
-            loop.call_soon_threadsafe(q.put_nowait, f"data: {err}\n\n")
+            # 用户特化（2026-11-30）：默认多模态，provider 明确拒绝图片时才 OCR
+            # 降级重试。主流 dsh/ZCode 都禁止失败后重试（请求前就按能力投影），
+            # 这里按用户指示偏离主流，注释留痕便于面试讲清楚。
+            last = messages[-1] if messages and isinstance(messages[-1], dict) else {}
+            image_data = [
+                p.get("data") for p in (last.get("parts") or [])
+                if isinstance(p, dict) and p.get("type") == "data-image"
+                and isinstance(p.get("data"), dict)
+            ]
+            if image_data and ocr.is_image_unsupported(exc):
+                fallback: dict[str, str] = {}
+                for pd in image_data:
+                    ref = str(pd.get("image") or "")
+                    data = media.resolve_image(workspace, {"path": ref})
+                    text, ok = ocr.image_to_text(data) if data else ("", False)
+                    fallback[ref] = ocr.build_fallback_text(
+                        pd.get("name") or "图片", text, ok
+                    )
+                    events.append(session_id, ck_turn or "turn", events.NOTICE, {
+                        "kind": "ocr-fallback",
+                        "text": f"模型不支持图片，已 OCR 转换：{pd.get('name') or '图片'}",
+                    })
+                try:
+                    emit_stream(fallback)  # OCR 后重试这一轮
+                except Exception as exc2:
+                    err = json.dumps({"type": "error", "errorText": str(exc2)}, ensure_ascii=False)
+                    loop.call_soon_threadsafe(q.put_nowait, f"data: {err}\n\n")
+            else:
+                err = json.dumps({"type": "error", "errorText": str(exc)}, ensure_ascii=False)
+                loop.call_soon_threadsafe(q.put_nowait, f"data: {err}\n\n")
         finally:
             subagent.reset_emitter(semit)
             box["presented"] = present.drain()

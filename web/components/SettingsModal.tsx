@@ -82,6 +82,7 @@ export default function SettingsModal({ open, onClose, onToast }: Props) {
             <select className="settings-select" value={settings.model}
               onChange={(e) => { update({ model: e.target.value }); onToast("模型已切换（示例；实际由后端决定）"); }}>
               <option value="deepseek-chat">DeepSeek · deepseek-chat</option>
+              <option value="deepseek-v4.1-flash">DeepSeek · v4.1-flash（多模态）</option>
               <option value="deepseek-reasoner">DeepSeek · deepseek-reasoner</option>
             </select>
           </div>
