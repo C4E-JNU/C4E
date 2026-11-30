@@ -148,6 +148,14 @@ function AssistantParts({
   );
 }
 
+/** 取一条消息的全部文本（编辑回填 / 复制共用） */
+function messagesText(m: UIMessage): string {
+  return m.parts
+    .filter((p) => p.type === "text")
+    .map((p) => (p as { text: string }).text)
+    .join("\n");
+}
+
 /** 一条消息上的操作：都只在鼠标悬停时出现，不占版面 */
 function MsgOps({
   text,
@@ -163,7 +171,11 @@ function MsgOps({
   return (
     <div className="msg-ops">
       <button type="button" onClick={() => onCopy(text)} title="复制全文">复制</button>
-      {onEdit && <button type="button" onClick={onEdit} title="把这段放回输入框改一改再发">编辑</button>}
+      {onEdit && (
+        <button type="button" onClick={onEdit} title="编辑这条消息（它之后的内容会被覆盖）">
+          编辑
+        </button>
+      )}
       {onRegenerate && (
         <button type="button" onClick={onRegenerate} title="丢掉这条回复，重新生成">重新生成</button>
       )}
@@ -178,6 +190,10 @@ function MessageRow({
   onCopy,
   onRegenerate,
   onEdit,
+  editState,
+  onEditText,
+  onEditCancel,
+  onEditSubmit,
 }: {
   message: UIMessage;
   onOpenFile?: (p: string) => void;
@@ -185,12 +201,52 @@ function MessageRow({
   onCopy: (t: string) => void;
   onRegenerate?: () => void;
   onEdit?: () => void;
+  editState?: { text: string };
+  onEditText?: (t: string) => void;
+  onEditCancel?: () => void;
+  onEditSubmit?: (t: string) => void;
 }) {
   const full = message.parts
     .filter((p) => p.type === "text")
     .map((p) => (p as { text: string }).text)
     .join("\n");
   if (message.role === "user") {
+    if (editState) {
+      // ChatGPT 式内联编辑：气泡原地变成输入框，主流程点击"发送"后才弹覆盖确认
+      return (
+        <div className="msg user">
+          <div className="msg-edit">
+            <textarea
+              autoFocus
+              value={editState.text}
+              rows={Math.min(10, Math.max(2, editState.text.split("\n").length + 1))}
+              onChange={(e) => onEditText?.(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  if (editState.text.trim()) onEditSubmit?.(editState.text);
+                } else if (e.key === "Escape") {
+                  onEditCancel?.();
+                }
+              }}
+              placeholder="编辑这条消息…（Enter 发送，Shift+Enter 换行，Esc 取消）"
+            />
+            <div className="msg-edit-ops">
+              <span className="msg-edit-warn">发送后，这条消息之后的所有消息与产物将被移除</span>
+              <button type="button" className="zc-btn" onClick={() => onEditCancel?.()}>取消</button>
+              <button
+                type="button"
+                className="zc-btn primary"
+                disabled={!editState.text.trim()}
+                onClick={() => onEditSubmit?.(editState.text)}
+              >
+                发送
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="msg user">
         {/* 用户气泡也要走 markdown：粘一段代码或 `**重点**` 时不该把语法原样显示出来 */}
@@ -488,6 +544,17 @@ export default function ChatView({
   /** 用户刚在输入框里换的模型：先本地生效，免得等下一次 /api/status 轮询才变 */
   const [modelNow, setModelNow] = useState(model);
   const [toast, setToast] = useState("");
+  /** 内联编辑（ChatGPT 式）：正在改哪条用户消息、改成什么 */
+  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  /** 覆盖确认。编辑/重新生成的主流语义（ai@7 sendMessage/regenerate + messageId）
+      是把 messageId 之后的对话全部丢弃；我们没有版本树兜底，丢弃前必须问一声
+      （用户明确要求的特化：提示"会丢失之后的所有产物"）。 */
+  const [confirm, setConfirm] = useState<{
+    kind: "edit" | "regen";
+    messageId: string;
+    text: string;
+    lostCount: number;
+  } | null>(null);
 
   const copyText = useCallback(async (t: string) => {
     try {
@@ -500,6 +567,19 @@ export default function ChatView({
   }, []);
 
   const busy = status === "streaming" || status === "submitted";
+
+  /** 确认框点了"覆盖并继续"：走 AI SDK 主流截断语义，服务端同步截断日志 */
+  function runConfirm() {
+    if (!confirm) return;
+    if (confirm.kind === "edit") {
+      sendMessage({ text: confirm.text, messageId: confirm.messageId });
+    } else {
+      void regenerate({ messageId: confirm.messageId });
+    }
+    setConfirm(null);
+    setEditing(null);
+    setInput("");
+  }
 
   const loadPerm = useCallback(async () => {
     try {
@@ -648,9 +728,16 @@ export default function ChatView({
       <div className="chat-scroll" ref={viewportRef}>
         <div className="chat-inner">
           {messages.map((m, i) => {
-            // 只有最后一条助手消息能"重新生成"：重跑一条中间的会把它后面的分支丢掉
-            const lastAssistant =
-              m.role === "assistant" && !messages.slice(i + 1).some((x) => x.role === "assistant");
+            // 重新生成放开到任意助手消息（主流如此）：最后一条没有后续内容，
+            // 直接重跑；中间的需要先弹覆盖确认，因为它会把后面的轮次全丢掉。
+            const regen = () => {
+              const lostCount = messages.length - i - 1;
+              if (lostCount === 0) {
+                void regenerate({ messageId: m.id });
+              } else {
+                setConfirm({ kind: "regen", messageId: m.id, text: "", lostCount });
+              }
+            };
             return (
               <MessageRow
                 key={m.id}
@@ -658,17 +745,24 @@ export default function ChatView({
                 onOpenFile={onOpenFile}
                 specs={toolSpecs}
                 onCopy={copyText}
-                onRegenerate={lastAssistant && !busy ? () => { void regenerate(); } : undefined}
+                onRegenerate={m.role === "assistant" && !busy ? regen : undefined}
                 onEdit={
-                  m.role === "user"
-                    ? () => {
-                        const t = m.parts
-                          .filter((p) => p.type === "text")
-                          .map((p) => (p as { text: string }).text)
-                          .join("\n");
-                        setInput(t);
-                      }
+                  m.role === "user" && !busy
+                    ? () => setEditing({ id: m.id, text: messagesText(m) })
                     : undefined
+                }
+                editState={editing?.id === m.id ? { text: editing.text } : undefined}
+                onEditText={(t) =>
+                  setEditing((e) => (e && e.id === m.id ? { id: e.id, text: t } : e))
+                }
+                onEditCancel={() => setEditing(null)}
+                onEditSubmit={(t) =>
+                  setConfirm({
+                    kind: "edit",
+                    messageId: m.id,
+                    text: t,
+                    lostCount: messages.length - i - 1,
+                  })
                 }
               />
             );
@@ -689,6 +783,38 @@ export default function ChatView({
           )}
         </div>
       </div>
+      {confirm && (
+        <div className="modal-mask" onClick={() => setConfirm(null)}>
+          <div
+            className="modal-card confirm-card"
+            role="dialog"
+            aria-label="覆盖警告"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-head">
+              <div>
+                <b>覆盖警告</b>
+                <small>此操作不可恢复</small>
+              </div>
+              <button className="icon-btn" onClick={() => setConfirm(null)} title="取消">×</button>
+            </div>
+            <div className="modal-body confirm-body">
+              <p>
+                {confirm.kind === "edit" ? "编辑这条消息" : "重新生成这条回复"}会把它之后的
+                <b> {confirm.lostCount} 条消息</b>全部从对话中移除，
+                包括工具调用记录、子智能体报告等产物。
+              </p>
+              <p className="confirm-dim">
+                已写入工作区的文件不会被删除，但对话里将看不到对应的记录，也没有版本历史可回退。
+              </p>
+            </div>
+            <div className="modal-foot">
+              <button className="zc-btn" onClick={() => setConfirm(null)}>取消</button>
+              <button className="zc-btn danger-solid" onClick={runConfirm}>覆盖并继续</button>
+            </div>
+          </div>
+        </div>
+      )}
       {toast && <div className="chat-toast">{toast}</div>}
       {approvals.slice(0, 1).map((a) => (
         <ApprovalDock key={a.id} item={a} onDecide={decideApproval} busy={busy} />

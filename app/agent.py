@@ -17,8 +17,10 @@
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
+import uuid
 from pathlib import Path
 
 from langchain.agents import create_agent
@@ -32,7 +34,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_deepseek import ChatDeepSeek
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from . import mcp, memory, permissions, settings_store
+from . import events, mcp, memory, permissions, settings_store
 from .config import settings
 from .mcp_tools import build_mcp_tools
 from .tools import TOOLS
@@ -206,6 +208,87 @@ def get_agent():
             _CACHE["agent"] = build_agent()
             _CACHE["fingerprint"] = fp
         return _CACHE["agent"]
+
+
+def rebuild_thread_from_events(session_id: str) -> None:
+    """编辑/重新生成截断日志后，把内核（SqliteSaver）状态重建为日志投影。
+
+    不重建的话，checkpointer 里还留着已被丢弃的消息——"前端删了，脑子没删"，
+    模型下一轮仍看得见旧历史。重建原则与 derive_messages 一致：日志是唯一
+    真相，投影函数只有一份。
+
+    转换规则：
+    - 用户/助手文本 part → HumanMessage / AIMessage
+    - 连续的 tool part → 一组 AIMessage(tool_calls) + ToolMessage*，
+      必须配对完整，否则模型 API 会因孤立 tool_call 报错
+    - reasoning / data-* part 只给前端看，不进模型上下文
+    """
+    from langchain_core.messages import ToolMessage
+
+    def tool_group(parts: list[dict]) -> list:
+        calls, outs = [], []
+        for p in parts:
+            cid = p.get("toolCallId") or f"call_{uuid.uuid4().hex[:12]}"
+            args = p.get("input")
+            calls.append({
+                "name": p.get("toolName") or "tool",
+                "args": args if isinstance(args, dict) else {},
+                "id": cid,
+                "type": "tool_call",
+            })
+            if p.get("state") == "output-error":
+                content = p.get("errorText") or "执行失败"
+            elif p.get("output") is not None:
+                out = p["output"]
+                content = out if isinstance(out, str) else json.dumps(out, ensure_ascii=False)
+            else:
+                content = "（无输出）"
+            outs.append(ToolMessage(content=str(content), tool_call_id=cid))
+        return [AIMessage(content="", tool_calls=calls), *outs]
+
+    lc: list = []
+    for m in events.derive_messages(session_id):
+        parts = m.get("parts") or []
+        if m["role"] == "user":
+            text = "\n".join(
+                p.get("text", "") for p in parts
+                if isinstance(p, dict) and p.get("type") == "text"
+            ).strip()
+            if text:
+                lc.append(HumanMessage(content=text))
+            continue
+        # 助手消息：连续 tool part 归成一次工具调用组，连续 text 拼正文
+        run: list[dict] = []
+        texts: list[str] = []
+
+        def flush() -> None:
+            nonlocal run, texts
+            if run:
+                lc.extend(tool_group(run))
+                run = []
+            if texts:
+                lc.append(AIMessage(content="\n\n".join(texts)))
+                texts = []
+
+        for p in parts:
+            if not isinstance(p, dict):
+                continue
+            ptype = str(p.get("type") or "")
+            if ptype.startswith("tool-"):
+                flush()
+                run.append(p)
+            elif ptype == "text":
+                if not (p.get("text") or "").strip():
+                    continue
+                if run:
+                    flush()
+                texts.append(p["text"])
+        flush()
+
+    config = {"configurable": {"thread_id": session_id}}
+    checkpointer().delete_thread(session_id)
+    agent = get_agent()
+    agent.update_state(config, {"messages": lc})
 
 
 def to_langchain_messages(ui_messages: list[dict]) -> list:

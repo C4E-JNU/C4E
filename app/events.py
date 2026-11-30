@@ -66,16 +66,26 @@ def append(session_id: str, turn_id: str, etype: str, payload: dict[str, Any]) -
         return int(cur.lastrowid or 0)
 
 
-def begin_turn(session_id: str, text: str) -> dict[str, str]:
+def begin_turn(
+    session_id: str, text: str, message_id: str | None = None, auto_title: bool = True
+) -> dict[str, str]:
     """开一轮：先落用户消息，再登记"这一轮在跑"。
 
     顺序很重要：先写日志再跑模型，浏览器中途关掉也不会出现"我问过但库里没有"。
+
+    message_id：编辑/重新生成场景下沿用客户端那条消息的 id（AI SDK 主流语义，
+    客户端 replaceMessage 保持原 id）。不传就新发一个——id 必须双向稳定，
+    否则连续两次编辑时第二次在日志里找不到锚点。
+    auto_title：首问命名。只有第一轮才允许改名（主流行为，ChatGPT/LibreChat
+    都用第一条消息命名）；以前靠"_first_text 永远取第一问"这个 bug 间接实现，
+    修掉 bug 后必须显式传入。
     """
     turn_id = f"t_{uuid.uuid4().hex[:12]}"
-    message_id = f"u_{uuid.uuid4().hex[:12]}"
+    message_id = message_id or f"u_{uuid.uuid4().hex[:12]}"
     append(session_id, turn_id, TURN_START, {"messageId": message_id, "text": text})
-    # 标题在轮次开始就定：用户第一句话就是最好的标题，别等这一轮跑完
-    db.auto_title(session_id, text)
+    if auto_title:
+        # 标题在轮次开始就定：用户第一句话就是最好的标题，别等这一轮跑完
+        db.auto_title(session_id, text)
     db.mark_running(session_id, turn_id)
     return {"turnId": turn_id, "messageId": message_id}
 
@@ -83,6 +93,70 @@ def begin_turn(session_id: str, text: str) -> dict[str, str]:
 def end_turn(session_id: str, turn_id: str, status: str, duration_ms: int) -> None:
     append(session_id, turn_id, TURN_END, {"status": status, "durationMs": duration_ms})
     db.clear_running(session_id)
+
+
+# ---------------- 历史截断（编辑 / 重新生成） ----------------
+# AI SDK 主流协议（ai@7 源码核实）：编辑 sendMessage({text, messageId})、
+# 重新生成 regenerate({messageId}) 都带 trigger + messageId，客户端把该消息
+# 之后的全部消息直接丢弃。服务端参考实现（vercel/ai-chatbot）按 messageId
+# 截断持久化历史——这里做同一件事：日志是唯一真相，先截断日志，再由
+# agent.rebuild_thread_from_events 重建内核状态。
+# 注：分支树/版本切换（ChatGPT 的 1/2 箭头、LibreChat 的树）是特化 UI，
+# 用户未要求，不做；截断前弹"覆盖警告"是用户明确要求的特化（无版本树兜底）。
+
+
+def find_turn_anchor(session_id: str, message_id: str) -> dict[str, Any] | None:
+    """messageId → 它所在轮的 TURN_START（seq / turnId / 用户消息 id / 原文）。
+
+    用户消息 id（u_*）记在 TURN_START payload 里；助手消息 id（a_*）记在
+    ASSISTANT_START payload 里，要回退到该轮的 TURN_START——无论从哪条
+    消息发起截断，主流语义都是"这一轮连同之后全部重来"。
+    """
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT seq, turn_id, type, payload FROM session_events "
+            "WHERE session_id = ? ORDER BY seq",
+            (session_id,),
+        ).fetchall()
+    turn_start: tuple[int, str, str, str] | None = None  # seq, turnId, messageId, text
+    for r in rows:
+        try:
+            p = json.loads(r["payload"])
+        except ValueError:
+            p = {}
+        if r["type"] == TURN_START:
+            if p.get("messageId") == message_id:
+                return {
+                    "seq": int(r["seq"]),
+                    "turnId": r["turn_id"],
+                    "messageId": p.get("messageId") or "",
+                    "text": p.get("text") or "",
+                }
+            turn_start = (
+                int(r["seq"]), r["turn_id"], p.get("messageId") or "", p.get("text") or "",
+            )
+        elif turn_start is not None and p.get("messageId") == message_id:
+            return {
+                "seq": turn_start[0],
+                "turnId": turn_start[1],
+                "messageId": turn_start[2],
+                "text": turn_start[3],
+            }
+    return None
+
+
+def truncate_from(session_id: str, seq: int) -> int:
+    """把 seq（含）之后的事件全部删除，返回删除条数。
+
+    只删对话日志，不动工作区文件：文件是客观事实，对话是投影。
+    覆盖警告里也是这么承诺的（"已写入工作区的文件不会被删除"）。
+    """
+    with db.connect() as conn:
+        cur = conn.execute(
+            "DELETE FROM session_events WHERE session_id = ? AND seq >= ?",
+            (session_id, int(seq)),
+        )
+        return int(cur.rowcount or 0)
 
 
 def list_events(session_id: str, since: int = 0, limit: int = 2000) -> list[dict[str, Any]]:

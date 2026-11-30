@@ -130,6 +130,7 @@ desktop/           Electron 壳：拉起本地内核 + 打包配置 + PyInstalle
 tests/
   test_api.py        端点、事件、续传、产物、分组、参数与记忆、权限与审批、搜索、SSRF
   test_subagent.py   子智能体：工具集边界（只读/防递归）、开关联动、快照发射
+  test_history.py    编辑/重新生成：锚点定位、日志截断、内核投影重建、连续操作
   fixtures/          mcp_demo_server.py：MCP 端到端与演示用的示例服务器
 Dockerfile / docker-compose.yml
 workspace/          默认工作区（分组目录建在它下面）
@@ -139,10 +140,11 @@ workspace/          默认工作区（分组目录建在它下面）
 
 1. **事件日志是唯一真相**（`app/events.py`）：每轮追加 `turn/start → assistant/start → part/* → tool/* → present → turn/diff → turn/end`，消息由 `derive_messages()` 派生，不再"写一份 messages 再录一份帧"。老 `messages` 表只作为迁移来源与兜底读，启动时无损转成事件（本地 6 个历史会话迁移后消息数逐一核对一致）。
 2. **断点续传**：`GET /api/sessions/{id}/events?since=lastSeq`。流被中断时 `finally` 仍会把已收到的部分落库，前端"同步服务端进度"重新挂载即可看到半截回答与已完成的工具调用，而不是重来。
-3. **工具按渲染意图分发**（`app/tools.py` 的 `TOOL_SPEC` → `GET /api/tools`）：六类意图 `generic/terminal/diff/search/read/web`，前端一套 `ToolCard` 覆盖全部工具，不再"一个工具一个 renderer"，也不再把工具名到中文名的映射硬编码在前端。
-4. **上下文不是魔数**：预算、压缩方式（摘要 / 清理旧工具结果 / 关闭）、触发比、保留条数、送摘要上限、落盘阈值与首尾行数，全部来自 `settings_store.py`。`GET /api/settings/schema` 把参数清单（类型/范围/单位/说明）交给前端渲染——后端加参数，设置页自动多一行。`agent.py` 按参数指纹重建 agent（checkpointer 是进程级单例，重建不丢会话）。
-5. **三层记忆，可读可改可关**：全局 `data/memory/GLOBAL.md`、组内 `<分组目录>/.c4e/MEMORY.md`、会话备注（`memories` 表）。注入走 `dynamic_prompt`，一轮只拼一次；空层不占位；每层可单独关闭注入。组内记忆每轮结束自动追加一行「时间 · 诉求 → 产出」，不额外调模型、不花 token，也可以手改。
-6. **产物双源**：工具通过 `present.declare()` 声明产出（右侧标"本轮产出"），`snapshot.py` 在轮次前后比对目录指纹得到客观改动（标"新建/已修改"）；声明优先于 diff，删除的文件不算产物。`.spill` 与 `.c4e` 都是点目录，不参与快照、不出现在文件树。
+3. **编辑 / 重新生成 = 按主流协议截断**：对齐 AI SDK `ai@7` 的 `sendMessage({text, messageId})` / `regenerate({messageId})` 语义——客户端把 messageId 之后的消息从界面上丢掉，服务端带 `trigger + messageId` 收到请求后，从事件日志里定位该消息所在轮的 `turn/start`，截断日志并重建内核状态（SqliteSaver `delete_thread` + 日志投影重新播种），保证"前端删了、内核也删了"。消息 id 由客户端生成、服务端原样持久化（主流设计），连续编辑/重新生成才找得到锚点。截断前前端弹**覆盖警告**（明确提示会丢失之后的产物记录；工作区文件不删）——主流默认是静默截断靠版本树回退，我们没有版本树，警告是明确要求的特化。首问被编辑时标题同步更新（未被用户手动改过才动）。
+4. **工具按渲染意图分发**（`app/tools.py` 的 `TOOL_SPEC` → `GET /api/tools`）：六类意图 `generic/terminal/diff/search/read/web`，前端一套 `ToolCard` 覆盖全部工具，不再"一个工具一个 renderer"，也不再把工具名到中文名的映射硬编码在前端。
+5. **上下文不是魔数**：预算、压缩方式（摘要 / 清理旧工具结果 / 关闭）、触发比、保留条数、送摘要上限、落盘阈值与首尾行数，全部来自 `settings_store.py`。`GET /api/settings/schema` 把参数清单（类型/范围/单位/说明）交给前端渲染——后端加参数，设置页自动多一行。`agent.py` 按参数指纹重建 agent（checkpointer 是进程级单例，重建不丢会话）。
+6. **三层记忆，可读可改可关**：全局 `data/memory/GLOBAL.md`、组内 `<分组目录>/.c4e/MEMORY.md`、会话备注（`memories` 表）。注入走 `dynamic_prompt`，一轮只拼一次；空层不占位；每层可单独关闭注入。组内记忆每轮结束自动追加一行「时间 · 诉求 → 产出」，不额外调模型、不花 token，也可以手改。
+7. **产物双源**：工具通过 `present.declare()` 声明产出（右侧标"本轮产出"），`snapshot.py` 在轮次前后比对目录指纹得到客观改动（标"新建/已修改"）；声明优先于 diff，删除的文件不算产物。`.spill` 与 `.c4e` 都是点目录，不参与快照、不出现在文件树。
 7. **分组 = 项目文件夹，且有三条硬语义**：`group_id` 必须存在且会话 `workspace` 必须等于分组目录（启动时自愈，`/api/status` 的 `integrity` 恒为空）；置顶是全局有序集 `pin_order` 而非布尔；归档前查 `running_turns`，正在生成的任务返回 409，必须显式 `force` 才能归档。
 8. **多轮靠 checkpointer**：只传本轮新消息，`thread_id = session_id` 自动恢复历史——全量重传会导致消息重复。
 9. **数据层单一 SQLite**：WAL 模式，零外部服务、重启不丢会话。50 人规模单库够用，不做多后端切换——多后端是框架能力，不是产品功能。
@@ -192,7 +194,7 @@ workspace/          默认工作区（分组目录建在它下面）
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 37 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 41 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 

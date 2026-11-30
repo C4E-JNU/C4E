@@ -2112,6 +2112,53 @@ button { cursor: pointer; color: inherit; border: none; background: transparent;
 }
 .zc-btn.primary:hover { background: var(--color-brand); opacity: .88; }
 .zc-btn:disabled { opacity: .5; cursor: not-allowed; }
+.zc-btn.danger-solid {
+  background: var(--color-destructive);
+  color: var(--color-destructive-foreground);
+  border-color: transparent;
+  font-weight: 500;
+}
+.zc-btn.danger-solid:hover { opacity: .9; }
+
+/* ---- 覆盖确认弹窗（编辑 / 重新生成） ---- */
+.confirm-card { max-width: 460px; height: auto; max-height: none; }
+.confirm-body { padding: 14px 18px; background: transparent; }
+.confirm-body p { margin: 0 0 8px; font-size: 13px; line-height: 1.7; }
+.confirm-body b { color: var(--color-destructive); }
+.confirm-body .confirm-dim { color: var(--color-foreground-subtle); font-size: 12px; margin-bottom: 0; }
+
+/* ---- 用户消息的内联编辑（ChatGPT 式：气泡原地变输入框） ---- */
+.msg-edit {
+  max-width: 76%;
+  width: 76%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.msg-edit textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--color-primary);
+  background: var(--color-panel);
+  color: var(--color-foreground);
+  font: inherit;
+  font-size: var(--fs-md);
+  line-height: 1.65;
+  outline: none;
+}
+.msg-edit textarea:focus { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary) 25%, transparent); }
+.msg-edit-ops { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.msg-edit-warn {
+  margin-right: auto;
+  font-size: 11px;
+  color: var(--color-warning, #b45309);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* 产物面板顶部的分组目录 */
 .sp-root {

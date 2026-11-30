@@ -52,7 +52,7 @@ from fastapi.staticfiles import StaticFiles
 from app import context as ctx_util
 from app import db, events, memory, paths, present, permissions, search, snapshot, web
 from app import mcp, settings_store, subagent
-from app.agent import get_agent, stream_events
+from app.agent import get_agent, rebuild_thread_from_events, stream_events
 from app.config import settings
 from app.scheduler import execute as run_automation, next_run_ts, scheduler_loop
 from app import tools as tools_module
@@ -684,7 +684,11 @@ async def chat(request: Request):
     body = await request.json()
     messages = body.get("messages", [])
     session_id = body.get("id") or body.get("sessionId") or str(uuid.uuid4())
-    user_text = _first_text(messages)
+    # 本轮用户输入 = 客户端数组里最后一条 user 消息。以前取"第一条"是错的：
+    # transport 发的是全量历史，第二条起 TURN_START 会重复第一问（实测
+    # 会话 42690063 两轮同文）。编辑/重新生成的语义也要求取末尾——
+    # 客户端（ai@7）已经把截断点之后的消息删掉，末尾正是本轮那条。
+    user_text = _last_user_text(messages)
 
     session = db.get_session(session_id)
     if session:
@@ -699,11 +703,46 @@ async def chat(request: Request):
             group_id=group["id"],
             session_id=session_id,
         )
-    # 先落 turn/start：浏览器中途关掉，用户消息也不会丢
-    turn = events.begin_turn(session_id, user_text)
-    USAGE["requests"] += 1
+
+    # ---- 编辑 / 重新生成（AI SDK 主流协议：trigger + messageId）----
+    # 客户端（ai@7 sendMessage/regenerate 语义）已经把 messageId 之后的
+    # 消息从界面上删掉了；服务端对齐同一刀：截断事件日志 + 重建内核状态。
+    # 两者起点相同（该消息所在轮的 TURN_START），差异只在文本来源：
+    # 编辑用客户端发来的新文本，重新生成用日志原文（客户端没改过文案）。
+    # 首问命名只在第一轮生效：截断后日志可能为空（编辑第一问），此时重建
+    # 标题也是合理的主流行为。
+    truncated = False
+    trigger = body.get("trigger") or "submit-message"
+    message_id = body.get("messageId")
+    anchor = events.find_turn_anchor(session_id, message_id) if message_id else None
+    if anchor:
+        removed = events.truncate_from(session_id, anchor["seq"])
+        truncated = removed > 0
+        if trigger == "regenerate-message" and anchor["text"]:
+            user_text = anchor["text"]
+
     # 参数可能刚被改过：这里取一次，指纹变了就重建（不阻塞这一轮的流式输出）
     agent = get_agent()
+    if truncated:
+        # 顺序不能颠倒：必须先重建内核（此时日志里还没有本轮），再 begin_turn
+        # 写 TURN_START——否则重建投影会把本轮用户消息算进去，流式阶段再加一次
+        # 就是重复消息。
+        rebuild_thread_from_events(session_id)
+    # 先落 turn/start：浏览器中途关掉，用户消息也不会丢。
+    # 沿用客户端的消息 id（主流设计：id 由客户端生成、服务端持久化），
+    # 编辑/重新生成的锚点才找得到；客户端没带 id（桌面旧端）就服务端自发生成。
+    # 是否编辑了第一问：必须在 begin_turn 之前判定（新轮一写入 has_events 就为真）
+    first_turn_edited = truncated and not events.has_events(session_id)
+    turn = events.begin_turn(
+        session_id,
+        user_text,
+        message_id=_last_user_message_id(messages) or (anchor["messageId"] if anchor else None),
+        auto_title=not events.has_events(session_id),
+    )
+    if first_turn_edited:
+        # 编辑的是第一问且日志已空：标题跟着新首问走（用户手动改过就不动）
+        db.retitle_if_auto(session_id, user_text)
+    USAGE["requests"] += 1
 
     async def agen():
         box: dict[str, Any] = {"presented": [], "changed": [], "status": "ok"}
@@ -807,13 +846,30 @@ async def _async_frames(
         yield item
 
 
-def _first_text(messages: list[dict]) -> str:
-    for m in messages:
+def _last_user_text(messages: list[dict]) -> str:
+    """本轮用户输入 = 客户端数组里最后一条 user 消息的文本。
+
+    transport 发的是全量历史，所以必须从后往前找（以前取第一条是 bug）。
+    """
+    for m in reversed(messages):
         if m.get("role") != "user":
             continue
         for p in m.get("parts", []):
             if isinstance(p, dict) and p.get("type") == "text":
                 return p.get("text", "")
+    return ""
+
+
+def _last_user_message_id(messages: list[dict]) -> str:
+    """最后一条 user 消息的客户端 id。
+
+    主流设计（vercel/ai-chatbot 的 saveMessages）：消息 id 由客户端生成、
+    服务端原样持久化。以前服务端自己另发一个 u_* id，日志里的 id 和前端
+    手里的对不上——活动会话里刚发的消息立刻编辑，锚点永远找不到。
+    """
+    for m in reversed(messages):
+        if m.get("role") == "user" and m.get("id"):
+            return str(m["id"])
     return ""
 
 

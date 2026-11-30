@@ -542,6 +542,22 @@ def auto_title(session_id: str, text: str) -> None:
         )
 
 
+def retitle_if_auto(session_id: str, text: str) -> None:
+    """首问被编辑时同步标题：仅当标题还没被用户手动改过（title_overridden = 0）。
+
+    主流行为（ChatGPT / LibreChat）标题都跟随对话内容更新；这里取确定性的
+    做法——标题跟着首问走，用户改过就不动。
+    """
+    clean = " ".join(text.split())
+    if not clean:
+        return
+    with connect() as conn:
+        conn.execute(
+            "UPDATE sessions SET title = ? WHERE id = ? AND title_overridden = 0",
+            (clean[:40], session_id),
+        )
+
+
 def add_message(session_id: str, role: str, parts: list[dict[str, Any]]) -> dict[str, Any]:
     """只给"老格式"写入用（迁移/导入历史）。
 
