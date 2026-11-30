@@ -75,14 +75,45 @@ function greeting(): string {
 
 /* ---------------- 单个 part ---------------- */
 
+/**
+ * 界面显示偏好（设置页「显示思考过程 / 显示待办」）：
+ * 之前是写进 localStorage 就没人读的假开关，现在真实接入渲染——
+ * 设置页 patch 时广播 c4e-settings-changed，这里实时跟随。
+ */
+function useDisplayPrefs(): { showThought: boolean; showTodo: boolean } {
+  const [prefs, setPrefs] = useState(() => {
+    try {
+      const raw = localStorage.getItem("c4e.settings.v1");
+      const d = raw ? JSON.parse(raw) as Record<string, unknown> : {};
+      return { showThought: d.showThought !== false, showTodo: d.showTodo !== false };
+    } catch {
+      return { showThought: true, showTodo: true };
+    }
+  });
+  useEffect(() => {
+    const h = (e: Event) => {
+      const d = ((e as CustomEvent).detail || {}) as Record<string, unknown>;
+      setPrefs({ showThought: d.showThought !== false, showTodo: d.showTodo !== false });
+    };
+    window.addEventListener("c4e-settings-changed", h);
+    return () => window.removeEventListener("c4e-settings-changed", h);
+  }, []);
+  return prefs;
+}
+
 function AssistantParts({
   message,
   onOpenFile,
   specs,
+  showThought,
+  showTodo,
 }: {
   message: UIMessage;
   onOpenFile?: (p: string) => void;
   specs?: ToolSpec[];
+  /** 界面设置：显示思考过程 / 显示待办（真实生效，见 useDisplayPrefs） */
+  showThought: boolean;
+  showTodo: boolean;
 }) {
   const streaming = message.parts.some(
     (p) => p.type === "text" && typeof (p as { state?: string }).state === "string" &&
@@ -99,6 +130,7 @@ function AssistantParts({
         }
 
         if (part.type === "reasoning") {
+          if (!showThought) return null; // 设置里关掉"显示思考过程"
           const p = part as { text: string; state?: string };
           const isStreaming = p.state === "streaming";
           return (
@@ -119,6 +151,7 @@ function AssistantParts({
             errorText?: string;
           };
           const name = p.toolName || part.type.replace(/^tool-/, "");
+          if (!showTodo && name === "todo_write") return null; // 设置里关掉"显示待办"
           return (
             <ToolCard
               key={key}
@@ -206,6 +239,9 @@ function MessageRow({
   onEditText,
   onEditCancel,
   onEditSubmit,
+  fileRoot,
+  showThought,
+  showTodo,
 }: {
   message: UIMessage;
   onOpenFile?: (p: string) => void;
@@ -218,6 +254,11 @@ function MessageRow({
   onEditText?: (t: string) => void;
   onEditCancel?: () => void;
   onEditSubmit?: (t: string) => void;
+  /** 分组目录：历史图片按它取 /raw，不传的话非默认分组图片 404 */
+  fileRoot?: string;
+  /** 界面设置透传：显示思考 / 显示待办 */
+  showThought: boolean;
+  showTodo: boolean;
 }) {
   const full = message.parts
     .filter((p) => p.type === "text")
@@ -270,10 +311,10 @@ function MessageRow({
               {imageParts.map((im, i) => (
                 <img
                   key={`${im.data.image}-${i}`}
-                  src={API_URL.raw(im.data.image)}
+                  src={API_URL.raw(im.data.image, fileRoot)}
                   alt={im.data.name || "附件图片"}
                   title={im.data.name || "附件图片"}
-                  onClick={() => window.open(API_URL.raw(im.data.image), "_blank")}
+                  onClick={() => window.open(API_URL.raw(im.data.image, fileRoot), "_blank")}
                 />
               ))}
             </div>
@@ -288,7 +329,13 @@ function MessageRow({
     <div className="msg assistant">
       <div className="msg-avatar"><img src="/c4e-icon.png" alt="" /></div>
       <div className="msg-body">
-        <AssistantParts message={message} onOpenFile={onOpenFile} specs={specs} />
+        <AssistantParts
+          message={message}
+          onOpenFile={onOpenFile}
+          specs={specs}
+          showThought={showThought}
+          showTodo={showTodo}
+        />
         {full.trim() && (
           <MsgOps text={full} onCopy={onCopy} onRegenerate={onRegenerate} />
         )}
@@ -533,10 +580,12 @@ function Composer({
         const fd = new FormData();
         fd.append("file", f);
         const r = await fetch(API_URL.filesUploadImage(root), { method: "POST", body: fd });
-        const d = (await r.json()) as ImageAttachment["data"] & { error?: string };
+        // 后端 /upload-image 返回的是 path 字段（api/files.py），这里必须取 path——
+        // 之前取 d.image 导致 image: undefined，图片既不显示也发不出去。
+        const d = (await r.json()) as ImageAttachment["data"] & { error?: string; path?: string };
         if (d.error) { window.alert(d.error); continue; }
         added.push({ type: "data-image", data: {
-          image: d.image, mediaType: d.mediaType,
+          image: d.path || "", mediaType: d.mediaType,
           name: d.name, width: d.width, height: d.height,
         } });
       }
@@ -692,6 +741,7 @@ export default function ChatView({
   onResync,
   fileRoot,
 }: Props) {
+  const displayPrefs = useDisplayPrefs();
   const transport = useMemo(() => new DefaultChatTransport({ api: API_URL.chat }), []);
   const { messages, sendMessage, status, stop, error, regenerate } = useChat({
     id,
@@ -973,6 +1023,9 @@ export default function ChatView({
                 message={m}
                 onOpenFile={onOpenFile}
                 specs={toolSpecs}
+                fileRoot={fileRoot}
+                showThought={displayPrefs.showThought}
+                showTodo={displayPrefs.showTodo}
                 onCopy={copyText}
                 onRegenerate={m.role === "assistant" && !busy ? regen : undefined}
                 onEdit={

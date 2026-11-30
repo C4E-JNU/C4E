@@ -15,6 +15,7 @@ unread_at / meta_json），而不是去读内核状态。这里是同一套语�
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 import time
 import uuid
@@ -171,16 +172,76 @@ def init_db() -> None:
         if not done:
             gid = str(uuid.uuid4())
             now = time.time()
+            # 主流对齐（dsh default-workspace.ts:16）：默认分组也是平级叶子目录，
+            # 不是 workspace 根——否则默认分组能看到所有其他分组的文件。
+            default_dir = paths.default_group_path("默认分组")
+            default_dir.mkdir(parents=True, exist_ok=True)
             conn.execute(
                 "INSERT INTO groups (id, name, path, color, sort_order, created_at, updated_at) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (gid, "默认分组", str(paths.workspace_root()), "gray", 0, now, now),
+                (gid, "默认分组", str(default_dir), "gray", 0, now, now),
             )
             conn.execute(
                 "UPDATE sessions SET group_id = ? WHERE group_id IS NULL", (gid,)
             )
             conn.execute(
                 "INSERT INTO settings (key, value) VALUES ('group_migrated_v1', '1')"
+            )
+
+        # 一次性迁移 v2：老库里「默认分组」的 path 直接指向 workspace 根（不平级，
+        # 默认分组能浏览其他分组文件）。把它的 path 和组内会话的 workspace 都改到
+        # 平级目录，并把根下属于它的产物文件搬过去；其他分组目录原样不动。
+        done2 = conn.execute(
+            "SELECT value FROM settings WHERE key = 'group_root_fix_v2'"
+        ).fetchone()
+        if not done2:
+            root = paths.workspace_root()
+            default_dir = paths.default_group_path("默认分组")
+            rows = conn.execute(
+                "SELECT id FROM groups WHERE name = '默认分组' AND path = ?", (str(root),)
+            ).fetchall()
+            if rows:
+                conn.execute(
+                    "UPDATE groups SET path = ?, updated_at = ? WHERE name = '默认分组' AND path = ?",
+                    (str(default_dir), time.time(), str(root)),
+                )
+                conn.execute(
+                    "UPDATE sessions SET workspace = ? WHERE workspace = ?",
+                    (str(default_dir), str(root)),
+                )
+                # 根下的产物文件跟着默认分组走；分组目录（其他组）与 .gitkeep 留在原地
+                registered = {
+                    str(Path(r["path"]).expanduser().resolve())
+                    for r in conn.execute("SELECT path FROM groups").fetchall()
+                }
+                skip = {".c4e", ".git", ".gitkeep"}
+                default_dir.mkdir(parents=True, exist_ok=True)
+                for child in root.iterdir():
+                    if child.name in skip:
+                        continue
+                    if child == default_dir:
+                        continue
+                    try:
+                        if str(child.resolve()) in registered:
+                            continue  # 其他分组的目录，不动
+                    except OSError:
+                        continue
+                    try:
+                        target = default_dir / child.name
+                        if not target.exists():
+                            shutil.move(str(child), str(target))
+                    except OSError:
+                        continue  # 被占用的文件不阻塞启动，留在根目录也可接受
+                # 组内记忆/图片附件目录是默认分组的，同样搬过去
+                old_c4e = root / ".c4e"
+                new_c4e = default_dir / ".c4e"
+                if old_c4e.is_dir() and not new_c4e.is_dir():
+                    try:
+                        shutil.copytree(old_c4e, new_c4e, dirs_exist_ok=True)
+                    except OSError:
+                        pass
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('group_root_fix_v2', '1')"
             )
 
     # 日志是真相：老 messages 表里的行先转成事件，之后只读派生
@@ -484,12 +545,12 @@ def update_group(
 def delete_group(group_id: str) -> int:
     """移除分组：组内任务不删，退回「未分组」——用户数据永远不因为整理动作消失。
 
-    退回时把会话的 workspace 复位到默认工作区：分组目录可能随后被用户删掉，
-    留着旧路径会让下一轮工具在一个不存在的目录里读写。
+    退回时把会话的 workspace 复位到默认分组的平级目录（不是 workspace 根：
+    那是所有分组的父目录，退回的会话会看到别的分组的文件）。
     """
     from . import paths
 
-    root = str(paths.workspace_root())
+    root = str(paths.default_group_path("默认分组"))
     with connect() as conn:
         row = conn.execute(
             "SELECT COUNT(*) AS n FROM sessions WHERE group_id = ? AND deleted = 0",
@@ -509,6 +570,8 @@ def ensure_default_group() -> dict[str, Any]:
     """兜底分组：内部调用（聊天自动建会话、定时任务、老库迁移）没有分组时落到这里。
 
     产品层的「新建任务」是强制用户命名的；这里只保证系统永远有一个合法落点。
+    默认分组与新建分组一样落在平级子目录（dsh default-workspace 语义），
+    不再直接用 workspace 根——那是所有分组的父目录，会造成跨分组可见。
     """
     from . import paths
 
@@ -517,8 +580,16 @@ def ensure_default_group() -> dict[str, Any]:
             "SELECT * FROM groups ORDER BY pinned DESC, sort_order, created_at LIMIT 1"
         ).fetchone()
     if row:
-        return _group(row)
-    return create_group("默认分组", str(paths.workspace_root()))
+        g = _group(row)
+        # 目录兜底：分组记录在、磁盘目录被用户删掉时，下一轮工具要在存在的目录里读写
+        try:
+            Path(g["path"]).expanduser().resolve().mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        return g
+    default_dir = paths.default_group_path("默认分组")
+    default_dir.mkdir(parents=True, exist_ok=True)
+    return create_group("默认分组", str(default_dir))
 
 
 def group_for_session(session_id: str) -> dict[str, Any] | None:

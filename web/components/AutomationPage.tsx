@@ -7,6 +7,10 @@
  *
  * 规则只做三种（每天 HH:MM / 每小时 / 每 N 分钟），覆盖 90% 的个人自动化需求；
  * 复杂 cron 等有真实需求再加，不先堆用不上的能力。
+ *
+ * 2026-12-01 按用户要求从独立全屏页并入设置页：本组件只导出内容区
+ * （列表 + 卡片 + 编辑弹窗），全屏外壳由设置页承担，入口是
+ * 侧栏「自动化」→ 设置页「自动化」分区。
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -64,13 +68,12 @@ function when(ts: number | null): string {
 }
 
 type Props = {
-  open: boolean;
-  onClose: () => void;
+  /** 嵌入设置页后由设置页控制加载（initial=true 时拉一次）；为 false 不拉数据 */
   onToast: (msg: string) => void;
   onRan: () => void;
 };
 
-export default function AutomationPage({ open, onClose, onToast, onRan }: Props) {
+export default function AutomationsSection({ onToast, onRan }: Props) {
   const [items, setItems] = useState<Automation[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
@@ -86,23 +89,19 @@ export default function AutomationPage({ open, onClose, onToast, onRan }: Props)
   }, []);
 
   useEffect(() => {
-    if (!open) return;
     void load();
     const t = window.setInterval(() => { void load(); }, 15000);
     return () => window.clearInterval(t);
-  }, [open, load]);
+  }, [load]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!draft) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        if (draft) setDraft(null);
-        else onClose();
-      }
+      if (e.key === "Escape") setDraft(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, draft, onClose]);
+  }, [draft]);
 
   async function save() {
     if (!draft) return;
@@ -142,78 +141,74 @@ export default function AutomationPage({ open, onClose, onToast, onRan }: Props)
   }
 
   async function remove(a: Automation) {
+    if (!window.confirm(`删除自动化「${a.name}」？`)) return;
     await fetch(`${API_URL.automations}/${a.id}`, { method: "DELETE" });
     await load();
     onToast("已删除");
   }
 
   async function runNow(a: Automation) {
-    await fetch(`${API_URL.automations}/${a.id}/run`, { method: "POST" });
-    onToast("已开始运行，完成后会在任务列表出现");
+    try {
+      const res = await fetch(`${API_URL.automations}/${a.id}/run`, { method: "POST" });
+      if (!res.ok) throw new Error(await res.text());
+      onToast("已开始运行，完成后会在任务列表出现");
+    } catch (e) {
+      onToast(`运行失败：${(e as Error).message}`);
+      return;
+    }
     window.setTimeout(() => { void load(); onRan(); }, 2500);
   }
 
-  if (!open) return null;
-
   return (
-    <div className="auto-page">
-      <header className="auto-head">
-        <div>
-          <h1>自动化</h1>
-          <p>按时间自动跑一轮任务；每次运行会新建一个任务，过程和结论都能回看</p>
-        </div>
-        <div className="auto-head-actions">
-          <button className="auto-btn ghost" onClick={onClose}>关闭</button>
-          <button className="auto-btn primary" onClick={() => setDraft({ ...BLANK })}>新建自动化</button>
-        </div>
-      </header>
-
-      <div className="auto-body">
-        {items.length === 0 ? (
-          <div className="auto-empty">
-            <div className="auto-empty-mark"><Icon name="sparkle" size={34} strokeWidth={1.3} /></div>
-            <h2>还没有自动化</h2>
-            <p>比如「每天早上 9 点，汇总工作区里昨天改动过的文件」</p>
-            <button className="auto-btn primary" onClick={() => setDraft({ ...BLANK })}>创建第一个</button>
-          </div>
-        ) : (
-          items.map((a) => (
-            <article key={a.id} className={`auto-card${a.enabled ? "" : " off"}`}>
-              <div className="auto-card-main">
-                <div className="auto-card-title">
-                  <h2>{a.name}</h2>
-                  <span className="auto-chip">{scheduleText(a)}</span>
-                  {!a.enabled && <span className="auto-chip off">已暂停</span>}
-                </div>
-                <p className="auto-prompt">{a.prompt}</p>
-                <div className="auto-meta">
-                  <span>下次 {when(a.nextRun)}</span>
-                  <span>上次 {when(a.lastRun)}</span>
-                  {a.lastStatus && a.lastStatus !== "ok" && (
-                    <span className="auto-err" title={a.lastStatus}>运行异常</span>
-                  )}
-                </div>
-              </div>
-              <div className="auto-card-ops">
-                <button
-                  className={`auto-switch${a.enabled ? " on" : ""}`}
-                  onClick={() => toggle(a)}
-                  title={a.enabled ? "暂停" : "启用"}
-                ><span /></button>
-                <button className="auto-btn ghost" onClick={() => runNow(a)}>立即运行</button>
-                <button
-                  className="auto-btn ghost"
-                  onClick={() => setDraft({
-                    id: a.id, name: a.name, prompt: a.prompt, kind: a.kind,
-                    at: a.at || "09:00", everyMinutes: a.everyMinutes || 30,
-                  })}
-                >编辑</button>
-                <button className="auto-btn ghost danger" onClick={() => remove(a)}>删除</button>
-              </div>
-            </article>
-          ))
-        )}
+    <div className="auto-embed">
+      <div className="auto-embed-actions">
+        <button className="auto-btn primary" onClick={() => setDraft({ ...BLANK })}>新建自动化</button>
       </div>
+
+      {items.length === 0 ? (
+        <div className="auto-empty">
+          <div className="auto-empty-mark"><Icon name="sparkle" size={34} strokeWidth={1.3} /></div>
+          <h2>还没有自动化</h2>
+          <p>比如「每天早上 9 点，汇总工作区里昨天改动过的文件」</p>
+          <button className="auto-btn primary" onClick={() => setDraft({ ...BLANK })}>创建第一个</button>
+        </div>
+      ) : (
+        items.map((a) => (
+          <article key={a.id} className={`auto-card${a.enabled ? "" : " off"}`}>
+            <div className="auto-card-main">
+              <div className="auto-card-title">
+                <h2>{a.name}</h2>
+                <span className="auto-chip">{scheduleText(a)}</span>
+                {!a.enabled && <span className="auto-chip off">已暂停</span>}
+              </div>
+              <p className="auto-prompt">{a.prompt}</p>
+              <div className="auto-meta">
+                <span>下次 {when(a.nextRun)}</span>
+                <span>上次 {when(a.lastRun)}</span>
+                {a.lastStatus && a.lastStatus !== "ok" && (
+                  <span className="auto-err" title={a.lastStatus}>运行异常</span>
+                )}
+              </div>
+            </div>
+            <div className="auto-card-ops">
+              <button
+                className={`auto-switch${a.enabled ? " on" : ""}`}
+                onClick={() => toggle(a)}
+                title={a.enabled ? "暂停" : "启用"}
+              ><span /></button>
+              <button className="auto-btn ghost" onClick={() => runNow(a)}>立即运行</button>
+              <button
+                className="auto-btn ghost"
+                onClick={() => setDraft({
+                  id: a.id, name: a.name, prompt: a.prompt, kind: a.kind,
+                  at: a.at || "09:00", everyMinutes: a.everyMinutes || 30,
+                })}
+              >编辑</button>
+              <button className="auto-btn ghost danger" onClick={() => remove(a)}>删除</button>
+            </div>
+          </article>
+        ))
+      )}
 
       {draft && (
         <div className="auto-modal-mask" onClick={() => setDraft(null)}>

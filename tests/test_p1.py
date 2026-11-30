@@ -158,7 +158,9 @@ def test_rewind_endpoint_restores_files_and_log(monkeypatch, tmp_path):
     client = TestClient(app)
 
     db, sid = _setup(monkeypatch, tmp_path)
-    ws = tmp_path / "ws"
+    # 会话的 workspace 是默认分组的平级目录（不是 workspace 根）：
+    # rewind 按会话 DB 里的 workspace 还原，文件必须写在这里
+    ws = Path(db.get_session(sid)["workspace"])
     t1 = events.begin_turn(sid, "第一问：写报告")
     (ws / "report.md").write_text("报告内容", encoding="utf-8")
     events.append(sid, t1["turnId"], events.PART_TEXT, {"partId": "p1", "text": "写好了"})

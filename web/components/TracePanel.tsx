@@ -7,7 +7,6 @@ import { Icon } from "./icons";
 
 type Props = {
   onOpenFile: (path: string) => void;
-  onToast: (msg: string) => void;
   /** 会话 id：产出物按会话取（present 声明 + 轮次 diff），不是按 mtime 猜 */
   sessionId?: string;
   /** 当前任务所属分组的目录：右侧「工作区文件 / 所有产物」都按它取数 */
@@ -95,6 +94,8 @@ export default function TracePanel({ onOpenFile, sessionId, root, refreshKey }: 
   const [tree, setTree] = useState<FileNode[]>([]);
   const [children, setChildren] = useState<Record<string, FileNode[]>>({});
   const [open, setOpen] = useState<Set<string>>(new Set());
+  /** 「文件」页搜索命中的平铺结果（树搜索走 recent 全量，按文件名过滤） */
+  const [flatHits, setFlatHits] = useState<FileNode[] | null>(null);
 
   const loadRecent = useCallback(async () => {
     setLoading(true);
@@ -120,17 +121,24 @@ export default function TracePanel({ onOpenFile, sessionId, root, refreshKey }: 
     }
   }, [root, sessionId]);
 
+  const loadTree = useCallback(async () => {
+    try {
+      const d = await fetch(API_URL.tree("", root)).then((r) => r.json());
+      setTree(d.items || []);
+    } catch {
+      setTree([]);
+    }
+  }, [root]);
+
   // 切分组/切任务/一轮结束都要重取：产物是按会话算的，缓存必须失效
   useEffect(() => {
     setChildren({});
     setOpen(new Set());
     setTree([]);
+    setFlatHits(null);
     loadRecent();
-    fetch(API_URL.tree("", root))
-      .then((r) => r.json())
-      .then((d) => setTree(d.items || []))
-      .catch(() => {});
-  }, [loadRecent, root, refreshKey]);
+    loadTree();
+  }, [loadRecent, loadTree, refreshKey]);
 
   async function toggleDir(node: FileNode) {
     if (open.has(node.path)) {
@@ -146,6 +154,31 @@ export default function TracePanel({ onOpenFile, sessionId, root, refreshKey }: 
       }
     }
     setOpen((prev) => new Set(prev).add(node.path));
+  }
+
+  // 「文件」页搜索：树是懒加载的，逐层过滤会漏掉没展开的目录，
+  // 所以搜索时退回平铺列表（recent 全量）按文件名匹配，清空后回到树。
+  useEffect(() => {
+    const q = query.trim().toLowerCase();
+    if (tab !== "文件" || !q) { setFlatHits(null); return; }
+    let alive = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const d = await fetch(API_URL.recent(root, 8, 1000)).then((r) => r.json());
+        if (alive) {
+          setFlatHits((d.items || []).filter((f: FileNode) => f.path.toLowerCase().includes(q)));
+        }
+      } catch {
+        if (alive) setFlatHits([]);
+      }
+    }, 200);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [query, tab, root]);
+
+  function refreshAll() {
+    setFlatHits(null);
+    loadRecent();
+    loadTree();
   }
 
   const shownFiles = useMemo(() => {
@@ -201,7 +234,7 @@ export default function TracePanel({ onOpenFile, sessionId, root, refreshKey }: 
           产物 {productCount > 0 && <span className="p-count">{productCount}</span>}
         </button>
         <button className={`sp-tab${tab === "文件" ? " on" : ""}`} onClick={() => setTab("文件")}>文件</button>
-        <button className="icon-btn sp-x" title="刷新" onClick={loadRecent} style={{ marginLeft: "auto" }}>⟳</button>
+        <button className="icon-btn sp-x" title="刷新" onClick={refreshAll} style={{ marginLeft: "auto" }}>⟳</button>
       </div>
 
       <div className="sp-root" title={root || ""}>
@@ -283,8 +316,32 @@ export default function TracePanel({ onOpenFile, sessionId, root, refreshKey }: 
 
         {tab === "文件" && (
           <>
-            {tree.length === 0 && <div className="empty-hint">这个分组文件夹是空的</div>}
-            {renderTree(tree, 0)}
+            {query.trim() ? (
+              flatHits === null ? (
+                <div className="empty-hint">搜索中…</div>
+              ) : flatHits.length === 0 ? (
+                <div className="empty-hint">没有匹配的文件</div>
+              ) : (
+                flatHits.map((f) => {
+                  const m = metaOf(f.name);
+                  const dir = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : "";
+                  return (
+                    <button key={f.path} className="file-row" onClick={() => onOpenFile(f.path)} title={f.path}>
+                      <span className="file-ico" style={{ background: `${m.color}22`, color: m.color }}>{m.label}</span>
+                      <span className="f-name">
+                        {f.name}
+                        {dir && <span style={{ color: "var(--color-foreground-subtlest)", fontSize: 11, marginLeft: 6 }}>{dir}</span>}
+                      </span>
+                    </button>
+                  );
+                })
+              )
+            ) : (
+              <>
+                {tree.length === 0 && <div className="empty-hint">这个分组文件夹是空的</div>}
+                {renderTree(tree, 0)}
+              </>
+            )}
           </>
         )}
       </div>

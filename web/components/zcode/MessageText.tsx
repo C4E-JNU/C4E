@@ -34,8 +34,6 @@ const HEADING: Record<string, string> = {
 const LINK_CLASS =
   "wrap-anywhere text-ui-base font-medium text-icon-blue no-underline decoration-dotted underline-offset-4 hover:underline";
 
-const FILE_EXT = /\.(md|txt|py|ts|tsx|js|jsx|json|ya?ml|toml|ini|cfg|css|scss|html?|sh|bat|sql|csv|log)$/i;
-
 type Props = {
   text: string;
   streaming?: boolean;
@@ -50,7 +48,10 @@ function MessageTextInner({ text, streaming, theme = "light", onOpenFile, varian
     () => ({
       a: ({ children, href, className }: ComponentProps<"a">) => {
         const target = typeof href === "string" ? href : "";
-        const isFile = Boolean(target) && !/^https?:/i.test(target) && FILE_EXT.test(target);
+        // 非链接（无扩展名）的相对路径也当文件打开：模型引用的文件类型不可枚举，
+        // 白名单会让 .docx/.xlsx/.png 这类引用变成不可点的纯文本（2026-12-01 修复）。
+        // 打开失败时 FileModal 会明确报错，不会静默。
+        const isFile = Boolean(target) && !/^https?:/i.test(target) && !/^[?#]/.test(target);
         if (isFile && onOpenFile) {
           return (
             <button

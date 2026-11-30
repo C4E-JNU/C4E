@@ -53,8 +53,9 @@ function kindOf(name: string): Kind {
   if (e === "html" || e === "htm") return "html";
   if (e === "csv" || e === "tsv") return "table";
   if (e === "json") return "json";
-  if (e in CODE_LANG || e === "" || e === "txt" || e === "log" || e === "env") return "code";
-  return "binary";
+  // 未知扩展名一律按文本尝试（IDE 语义）：后端 /read 已改为二进制探测，
+  // 真二进制会返回 binary=true 的错误提示，前端只需给下载入口。
+  return "code";
 }
 
 function kb(n: number): string {

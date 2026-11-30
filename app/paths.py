@@ -47,7 +47,13 @@ def safe_name(name: str) -> str:
 
 
 def default_group_path(name: str) -> Path:
-    """不选文件夹时的落点：默认工作区 / 分组名。"""
+    """不选文件夹时的落点：默认工作区 / 分组名。
+
+    注意「默认分组」自己也走这条（2026-12-01 修复）：主流 dsh 的默认工作区是
+    `<Documents>/deepseek-harness/default-workspace` 叶子目录（default-workspace.ts:16），
+    与其他工作区**平级**，绝不是父目录。之前默认分组直接指到 workspace 根，
+    导致它能看到所有其他分组的文件（用户报告的隔离问题）。
+    """
     return ensure_workspace() / safe_name(name)
 
 

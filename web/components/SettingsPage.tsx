@@ -1,16 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DEFAULT_SETTINGS, loadSettings, type Settings } from "./SettingsModal";
+import { DEFAULT_SETTINGS, loadSettings, type Settings } from "./settings";
 import { API_URL } from "./api";
 import type { ContextInfo, HooksState, McpState, MemoryData, MemoryLayer, ParamSpec } from "./api";
 import type { GroupMeta, SessionMeta } from "./useSessions";
 import { Icon, type IconName } from "./icons";
+import AutomationsSection from "./AutomationPage";
 
 export type SettingsSection =
   | "general" | "appearance" | "models" | "shortcuts"
   | "personalization" | "behavior" | "memory" | "context" | "permissions" | "web"
-  | "mcp" | "hooks" | "usage";
+  | "automations" | "mcp" | "hooks" | "usage";
 
 type Item = {
   id: SettingsSection;
@@ -32,6 +33,7 @@ export const SETTINGS_ITEMS: Item[] = [
   { id: "context", label: "上下文与压缩", icon: "frame", desc: "窗口预算、压缩方式、大结果落盘", group: "Agent 能力" },
   { id: "permissions", label: "权限与沙箱", icon: "shield", desc: "只读 / 工作区写入 / 完全访问，审批与命令拒绝列表", group: "Agent 能力" },
   { id: "web", label: "搜索与网页", icon: "globe", desc: "搜索提供方、来源数量、抓取边界", group: "Agent 能力" },
+  { id: "automations", label: "自动化", icon: "sparkle", desc: "定时任务：按时间自动跑一轮，结果出现在任务列表", group: "Agent 能力" },
   { id: "mcp", label: "插件与 MCP", icon: "link", desc: "接入外部 MCP 服务器，工具自动出现在对话里", group: "Agent 能力" },
   { id: "hooks", label: "Hooks 钩子", icon: "wrench", desc: "会话与工具事件上挂自定义命令，项目级需审阅信任", group: "Agent 能力" },
 
@@ -41,9 +43,6 @@ export const SETTINGS_ITEMS: Item[] = [
 type Ext = Settings & {
   showThought: boolean;
   showTodo: boolean;
-  toolSearch: boolean;
-  autoContinue: boolean;
-  replyLang: string;
   memory: boolean;
   permission: "full" | "ask";
 };
@@ -51,8 +50,7 @@ type Ext = Settings & {
 const EXT_KEY = "c4e.settings.v1";
 const DEFAULTS: Ext = {
   ...DEFAULT_SETTINGS,
-  showThought: true, showTodo: true, toolSearch: true, autoContinue: false,
-  replyLang: "中文", memory: true,
+  showThought: true, showTodo: true, memory: true,
 };
 
 function loadExt(): Ext {
@@ -275,6 +273,8 @@ export default function SettingsPage({
     localStorage.setItem(EXT_KEY, JSON.stringify(next));
     document.documentElement.setAttribute("data-theme", next.theme);
     document.documentElement.style.setProperty("--font-scale", String(next.fontScale));
+    // 广播给 ChatView 等消费方：showThought/showTodo 是即时生效的显示开关
+    window.dispatchEvent(new CustomEvent("c4e-settings-changed", { detail: next }));
     // 双写：本地立即生效（无闪烁），服务端持久化（重装/换设备仍在）
     fetch(API_URL.settings, {
       method: "PUT",
@@ -452,20 +452,20 @@ export default function SettingsPage({
         <div className="sc-body">
           {section === "general" && (
             <Card title="应用">
-              <Row label="界面语言" desc="界面文字与提示语言">
-                <select className="zc-select" value="zh-CN" onChange={() => onToast("语言切换待接入 i18n")}>
+              <Row label="界面语言" desc="开发中：当前版本仅简体中文">
+                <select className="zc-select" value="zh-CN" disabled title="功能开发中">
                   <option value="zh-CN">简体中文</option>
-                  <option value="en">English</option>
+                  <option value="en">English（开发中）</option>
                 </select>
               </Row>
               <Row label="数据目录" desc="会话、工作区与索引的本地存储位置">
-                <code className="zc-code">{status?.storage || "sqlite://./data/agent.db"}</code>
+                <code className="zc-code">{status?.storage || "sqlite://./data/checkpoints.sqlite"}</code>
               </Row>
-              <Row label="自动更新" desc="启动时检查新版本">
+              <Row label="自动更新" desc="开源构建固定关闭，不联网检查新版本">
                 <Toggle on={false} onChange={() => onToast("开源构建默认关闭自动更新")} />
               </Row>
-              <Row label="通知" desc="任务完成与需要确认时提醒">
-                <Toggle on onChange={() => {}} />
+              <Row label="通知" desc="开发中：任务完成提醒尚未接入">
+                <Toggle on={false} onChange={() => onToast("通知功能开发中")} />
               </Row>
             </Card>
           )}
@@ -500,8 +500,8 @@ export default function SettingsPage({
                 <Row label="上下文窗口" desc="在「上下文与压缩」里可调预算；这里跟随模型默认">
                   <code className="zc-code">{String(params["ctx.budget"] ?? 64000)} tokens</code>
                 </Row>
-                <Row label="添加供应商" desc="OpenAI 兼容 / Anthropic 兼容">
-                  <button className="zc-btn" onClick={() => onToast("供应商表单待接入")}>添加</button>
+                <Row label="添加供应商" desc="开发中：当前仅内置 DeepSeek（OpenAI 兼容）">
+                  <button className="zc-btn" disabled title="功能开发中">添加</button>
                 </Row>
               </Card>
               <Card title="采样参数">
@@ -802,16 +802,10 @@ export default function SettingsPage({
           {section === "behavior" && (
             <>
               <Card title="Agent 行为">
-                <Row label="工具搜索" desc="工具多时按需检索，而不是全量注入">
-                  <Toggle on={s.toolSearch} onChange={(v) => patch({ toolSearch: v })} />
-                </Row>
-                <Row label="提问后自动继续" desc="模型提问时自动选择首个选项">
-                  <Toggle on={s.autoContinue} onChange={(v) => patch({ autoContinue: v })} />
-                </Row>
-                <Row label="回复语言" desc="Agent 回复使用的语言">
-                  <select className="zc-select" value={s.replyLang} onChange={(e) => patch({ replyLang: e.target.value })}>
-                    <option>中文</option><option>English</option>
-                  </select>
+                <Row label="回复语言" desc="在「个性化」里写入自定义指令即可固定回复语言，那里是真实生效的">
+                  <button className="zc-btn" onClick={() => go("personalization")}>
+                    打开「个性化」
+                  </button>
                 </Row>
                 <Row label="权限模式" desc="沙箱边界与审批策略是一组真实设置，不是本地开关">
                   <button className="zc-btn" onClick={() => go("permissions")}>
@@ -830,6 +824,10 @@ export default function SettingsPage({
                 </div>
               </Card>
             </>
+          )}
+
+          {section === "automations" && (
+            <AutomationsSection onToast={onToast} onRan={() => { /* 触发后任务列表自动刷新 */ }} />
           )}
 
           {section === "mcp" && (

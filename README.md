@@ -121,8 +121,10 @@ web/
     FileModal.tsx      文件悬浮窗（行号 gutter、分段读取）
     Permissions.tsx    权限选择器 + 审批卡（允许一次 / 本会话总是允许 / 拒绝）
     SearchPalette.tsx  全局搜索：任务/消息/文件/网页，带来源
-    AutomationPage.tsx 定时任务管理
-    SettingsPage.tsx   全屏设置：20 分区 + schema 驱动参数 + 三层记忆 + 权限预设
+    MemoryQuick.tsx    侧栏内嵌三层记忆快速编辑（用户特化：不进设置页直达）
+    AutomationPage.tsx 自动化内容区（已并入设置页，2026-12-01 用户要求）
+    settings.ts        前端本地偏好（主题/字号）
+    SettingsPage.tsx   全屏设置：14 分区 + schema 驱动参数 + 三层记忆 + 权限预设
     zcode/             从 ZCode 逐字复制的 ai-elements 与 ui 原语 + shims
     SubagentPanel.tsx  子智能体面板（data-subagent 快照 → 步骤 + 报告）
   THIRD_PARTY_NOTICES.md  开源组件版权声明
@@ -149,7 +151,7 @@ workspace/          默认工作区（分组目录建在它下面）
 5. **上下文不是魔数**：预算、压缩方式（摘要 / 清理旧工具结果 / 关闭）、触发比、保留条数、送摘要上限、落盘阈值与首尾行数，全部来自 `settings_store.py`。`GET /api/settings/schema` 把参数清单（类型/范围/单位/说明）交给前端渲染——后端加参数，设置页自动多一行。`agent.py` 按参数指纹重建 agent（checkpointer 是进程级单例，重建不丢会话）。
 6. **三层记忆，可读可改可关**：全局 `data/memory/GLOBAL.md`、组内 `<分组目录>/.c4e/MEMORY.md`、会话备注（`memories` 表）。注入走 `dynamic_prompt`，一轮只拼一次；空层不占位；每层可单独关闭注入。组内记忆每轮结束自动追加一行「时间 · 诉求 → 产出」，不额外调模型、不花 token，也可以手改。
 7. **产物双源**：工具通过 `present.declare()` 声明产出（右侧标"本轮产出"），`snapshot.py` 在轮次前后比对目录指纹得到客观改动（标"新建/已修改"）；声明优先于 diff，删除的文件不算产物。`.spill` 与 `.c4e` 都是点目录，不参与快照、不出现在文件树。
-7. **分组 = 项目文件夹，且有三条硬语义**：`group_id` 必须存在且会话 `workspace` 必须等于分组目录（启动时自愈，`/api/status` 的 `integrity` 恒为空）；置顶是全局有序集 `pin_order` 而非布尔；归档前查 `running_turns`，正在生成的任务返回 409，必须显式 `force` 才能归档。
+7. **分组 = 项目文件夹，且有三条硬语义**：`group_id` 必须存在且会话 `workspace` 必须等于分组目录（启动时自愈，`/api/status` 的 `integrity` 恒为空）；置顶是全局有序集 `pin_order` 而非布尔；归档前查 `running_turns`，正在生成的任务返回 409，必须显式 `force` 才能归档。**默认分组也是平级叶子目录**（`workspace/默认分组`，对齐 dsh `default-workspace` 语义，2026-12-01 修复）：它不再是所有分组的父目录，`/api/files` 的 root 参数只认已注册分组目录，任何分组都翻不到别的分组的文件。
 8. **多轮靠 checkpointer**：只传本轮新消息，`thread_id = session_id` 自动恢复历史——全量重传会导致消息重复。
 9. **数据层单一 SQLite**：WAL 模式，零外部服务、重启不丢会话。50 人规模单库够用，不做多后端切换——多后端是框架能力，不是产品功能。
 10. **权限是执行前的统一判定，不是每个工具里的 if**：`permissions.py` 用 DSH 的三档

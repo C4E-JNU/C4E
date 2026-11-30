@@ -10,6 +10,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GroupMeta, SessionMeta } from "./useSessions";
+import MemoryQuick from "./MemoryQuick";
 
 type Props = {
   sessions: SessionMeta[];
@@ -32,9 +33,12 @@ type Props = {
   /** 把任务拖到另一个分组（ZCode 的「拖动任务到此分组」） */
   onMoveTask: (taskId: string, groupId: string) => void;
   onOpenSettings: (section?: string) => void;
-  onOpenAutomations: () => void;
   onOpenPlugins: () => void;
   onOpenSearch: () => void;
+  /** 记忆快速面板的保存提示（复用工作台的 toast） */
+  onToast: (msg: string) => void;
+  /** 当前任务的分组 id：记忆面板的「组内」层按它取 */
+  activeGroupId?: string | null;
   /** 连不上后端：给出可操作提示而不是"还没有任务" */
   offline?: boolean;
   onRetry?: () => void;
@@ -53,14 +57,13 @@ const ICON = {
   plus: S("M12 5v14M5 12h14"),
   search: S("M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16ZM21 21l-4.3-4.3"),
   automate: S("M4 7h9M4 12h13M4 17h7M19 5v4M17 7h4"),
+  layers: S("M12 3 3 8l9 5 9-5-9-5ZM3 13l9 5 9-5M3 17l9 5 9-5"),
   plugins: S("M4 5h6v6H4zM14 5h6v6h-6zM4 15h6v4H4zM14 15h6v4h-6z"),
   folder: S("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"),
   folderOpen: S("M3 8a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v1M3 8v9a2 2 0 0 0 2 2h12.5a2 2 0 0 0 1.9-1.4l1.5-5A1 1 0 0 0 20 11h-9l-2 3H4"),
   folderPlus: S("M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM12 11v6M9 14h6"),
   clock: S("M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 7v5l3 2"),
   gear: S("M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7ZM19.4 13a7.6 7.6 0 0 0 0-2l2-1.5-2-3.4-2.4.9a7.7 7.7 0 0 0-1.7-1L15 3h-4l-.3 2.5a7.7 7.7 0 0 0-1.7 1L6.6 5.6l-2 3.4L6.6 11a7.6 7.6 0 0 0 0 2l-2 1.5 2 3.4 2.4-.9c.5.4 1.1.8 1.7 1L11 21h4l.3-2.5c.6-.2 1.2-.6 1.7-1l2.4.9 2-3.4Z"),
-  arrowLeft: S("M19 12H5M11 6l-6 6 6 6"),
-  arrowRight: S("M5 12h14M13 6l6 6-6 6"),
   pin: S("M9 4h6l-1 6 4 3v2H6v-2l4-3-1-6ZM12 15v5"),
   pencil: S("M4 20h4l10-10-4-4L4 16v4ZM14 6l4 4"),
   trash: S("M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v5M14 11v5"),
@@ -89,7 +92,7 @@ export default function Sidebar({
   sessions, archived, groups, activeId, timeLabel, onActivate, onNewTask,
   onNewTaskInGroup, onRename, onPin, onArchive, onRestore, onDelete,
   onGroupOpenFolder, onGroupRename, onGroupPin, onGroupRemove, onMoveTask,
-  onOpenSettings, onOpenAutomations, onOpenPlugins, onOpenSearch,
+  onOpenSettings, onOpenPlugins, onOpenSearch, onToast, activeGroupId,
   offline, onRetry, ready,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -100,13 +103,15 @@ export default function Sidebar({
   const [visible, setVisible] = useState<Record<string, number>>({});
   const [menu, setMenu] = useState<MenuState>(null);
   const [archOpen, setArchOpen] = useState(false);
+  const [orphanOpen, setOrphanOpen] = useState(true);
+  const [memoryOpen, setMemoryOpen] = useState(false);
   const [dragOver, setDragOver] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    // Ctrl+N / Ctrl+K 已上移到 Workspace：侧栏收起时本组件被卸载，
+    // 快捷键注册在这里会一起失效。这里只管右键菜单的关闭。
     const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") { e.preventDefault(); onNewTask(); }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); onOpenSearch(); }
       if (e.key === "Escape") setMenu(null);
     };
     const onClick = (e: MouseEvent) => {
@@ -308,8 +313,6 @@ export default function Sidebar({
     <aside className="ws-sidebar">
       <div className="sb-head">
         <img src="/c4e-icon.png" alt="C4E" className="sb-logo" />
-        <button className="sb-back" title="后退" onClick={() => history.back()}>{ICON.arrowLeft}</button>
-        <button className="sb-back" title="前进" onClick={() => history.forward()}>{ICON.arrowRight}</button>
         <span className={`sb-badge${ready ? "" : " idle"}`} title={ready ? "内核在线" : "内核未连接"}>
           {ready ? "就绪" : "离线"}
         </span>
@@ -326,7 +329,7 @@ export default function Sidebar({
           <span>搜索</span>
           <kbd>Ctrl+K</kbd>
         </button>
-        <button className="q-row" onClick={onOpenAutomations}>
+        <button className="q-row" onClick={() => onOpenSettings("automations")}>
           <span className="q-ico">{ICON.automate}</span>
           <span>自动化</span>
         </button>
@@ -334,7 +337,25 @@ export default function Sidebar({
           <span className="q-ico">{ICON.plugins}</span>
           <span>插件与 MCP</span>
         </button>
+        <button
+          className={`q-row${memoryOpen ? " on" : ""}`}
+          onClick={() => setMemoryOpen((v) => !v)}
+          title="三层记忆：全局 / 组内 / 会话，直接在这里读写"
+        >
+          <span className="q-ico">{ICON.layers}</span>
+          <span>记忆</span>
+          {memoryOpen && <kbd>收起</kbd>}
+        </button>
       </div>
+
+      {memoryOpen && (
+        <MemoryQuick
+          activeId={activeId}
+          groupId={activeGroupId}
+          onOpenSettings={() => onOpenSettings("memory")}
+          onToast={onToast}
+        />
+      )}
 
       <div className="sb-scroll">
         {offline && sessions.length === 0 && (
@@ -363,13 +384,17 @@ export default function Sidebar({
 
         {tree.orphans.length > 0 && (
           <div className="sb-gblock">
-            <div className="sb-group orphan">
-              <span className="g-chev open">{ICON.chevron}</span>
+            <button
+              className="sb-group orphan"
+              onClick={() => setOrphanOpen((v) => !v)}
+              title="未分组任务"
+            >
+              <span className={`g-chev${orphanOpen ? " open" : ""}`}>{ICON.chevron}</span>
               <span className="g-ico">{ICON.folderOpen}</span>
               <span className="g-name">未分组</span>
               <span className="g-count">{tree.orphans.length}</span>
-            </div>
-            {tree.orphans.map(renderTask)}
+            </button>
+            {orphanOpen && tree.orphans.map(renderTask)}
           </div>
         )}
 
@@ -387,7 +412,13 @@ export default function Sidebar({
                 <span className="task-title">{s.title}</span>
                 <span className="task-ops">
                   <button title="恢复" onClick={() => onRestore(s.id)}>{ICON.restore}</button>
-                  <button title="删除" onClick={() => onDelete(s.id)}>×</button>
+                  <button
+                    title="删除"
+                    onClick={() => {
+                      // 归档区是唯一没有确认弹层的删除入口，加一道确认防止手滑
+                      if (window.confirm(`删除「${s.title}」？删除后无法恢复。`)) onDelete(s.id);
+                    }}
+                  >×</button>
                 </span>
               </div>
             ))}
@@ -421,7 +452,11 @@ export default function Sidebar({
                 setMenu(null);
               }}>{ICON.pencil}重命名</button>
               <button onClick={() => { onArchive(menu.id, true); setMenu(null); }}>{ICON.folder}{"归档"}</button>
-              <button className="danger" onClick={() => { onDelete(menu.id); setMenu(null); }}>
+              <button className="danger" onClick={() => {
+                const s = sessions.find((x) => x.id === menu.id);
+                if (window.confirm(`删除「${s?.title || "该任务"}」？删除后无法恢复。`)) onDelete(menu.id);
+                setMenu(null);
+              }}>
                 {ICON.trash}删除
               </button>
             </>

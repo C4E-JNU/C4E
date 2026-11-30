@@ -23,9 +23,12 @@ from app import db, media, paths
 
 router = APIRouter(prefix="/api/files", tags=["files"])
 
-SKIP_DIRS = {".git", ".venv", "node_modules", ".next", "__pycache__", "data", "dist", "build"}
+# 依赖/构建产物目录：IDE 资源管理器也默认排除这些（.git / node_modules / venv）。
+# 不再隐藏 "data" 和点开头文件——那是用户的数据与配置目录（IDE 式全量可见），
+# 2026-12-01 按用户要求放开，文件树要像 IDE 的项目选择器一样看到全部。
+SKIP_DIRS = {".git", ".venv", "node_modules", ".next", "__pycache__", "dist", "build"}
 
-# 前端能直接预览的文本类型
+# 前端能直接预览的文本类型（兜底用：/read 现在按二进制探测，不再硬卡白名单）
 TEXT_EXT = {
     ".md", ".markdown", ".txt", ".py", ".ts", ".tsx", ".js", ".jsx", ".json", ".yml", ".yaml",
     ".toml", ".ini", ".cfg", ".css", ".scss", ".html", ".htm", ".sh", ".bat", ".sql",
@@ -54,14 +57,12 @@ def _root(raw: str | None) -> Path:
     if not raw:
         return base
     p = Path(raw).expanduser().resolve()
-    if str(p) in _allowed_roots():
+    allowed = _allowed_roots()
+    if str(p) in allowed:
         return p
-    # 工作区内的子目录也放行（分组目录可能是工作区的子目录，这里再兜一层）
-    try:
-        p.relative_to(base)
-        return p
-    except ValueError:
-        pass
+    # 只放行「已注册分组目录」与工作区根本身，不再无条件放行工作区的任意子目录
+    # （2026-12-01 修复：之前 relative_to(base) 命中就放行，等于默认分组/任何请求
+    #  都能靠传 root 翻遍所有分组的文件）。
     raise ValueError("该目录未注册为分组，拒绝访问")
 
 
@@ -84,10 +85,10 @@ def tree(path: str = "", root: str = ""):
         target = paths.resolve_in(base, path)
         items = []
         for p in sorted(target.iterdir(), key=lambda x: (x.is_file(), x.name.lower())):
-            if p.name in SKIP_DIRS or p.name.startswith("."):
+            if p.name in SKIP_DIRS:
                 continue
             items.append(_meta(p, base))
-        return {"path": path, "root": str(base), "items": items[:300]}
+        return {"path": path, "root": str(base), "items": items[:500]}
     except Exception as exc:
         return {"path": path, "items": [], "error": str(exc)}
 
@@ -104,11 +105,9 @@ def recent(root: str = "", depth: int = 6, limit: int = 300):
             level = len(here.parts) - base_depth
             dirnames[:] = [
                 d for d in dirnames
-                if d not in SKIP_DIRS and not d.startswith(".") and level + 1 < depth
+                if d not in SKIP_DIRS and level + 1 < depth
             ]
             for name in filenames:
-                if name.startswith("."):
-                    continue
                 p = here / name
                 try:
                     out.append(_meta(p, base))
@@ -122,14 +121,26 @@ def recent(root: str = "", depth: int = 6, limit: int = 300):
 
 @router.get("/read")
 def read(path: str = Query(...), root: str = "", offset: int = 0, limit: int = 400):
-    """返回纯文本（不带行号），行号由前端 gutter 渲染。"""
+    """返回纯文本（不带行号），行号由前端 gutter 渲染。
+
+    2026-12-01 从扩展名白名单改为**二进制探测**（IDE 语义：资源管理器显示一切
+    文件，预览器按内容分发）：读前 8KB，含 NUL 字节视为二进制（返回 binary=true，
+    前端给下载入口）；否则按 UTF-8 全文返回。任意扩展名的文本文件都能预览。
+    """
     try:
         base = _root(root)
         target = paths.resolve_in(base, path)
         if not target.is_file():
             return {"error": "不是文件"}
-        if target.suffix.lower() not in TEXT_EXT:
-            return {"error": f"暂不支持预览 {target.suffix or '无扩展名'} 文件", "binary": True}
+        size = target.stat().st_size
+        with target.open("rb") as fh:
+            probe = fh.read(8192)
+        if b"\x00" in probe:
+            return {
+                "path": path, "root": str(base), "binary": True,
+                "error": "二进制文件，暂不支持直接预览，可下载查看",
+                "size": size,
+            }
         lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
         chunk = lines[offset : offset + limit]
         return {
@@ -139,7 +150,7 @@ def read(path: str = Query(...), root: str = "", offset: int = 0, limit: int = 4
             "total": len(lines),
             "offset": offset,
             "limit": limit,
-            "size": target.stat().st_size,
+            "size": size,
         }
     except Exception as exc:
         return {"error": str(exc)}

@@ -10,14 +10,12 @@ import TracePanel from "./TracePanel";
 import FileModal from "./FileModal";
 import SettingsPage from "./SettingsPage";
 import SearchPalette from "./SearchPalette";
-import AutomationPage from "./AutomationPage";
 import NewTaskDialog from "./NewTaskDialog";
-import { loadSettings } from "./SettingsModal";
+import { loadSettings } from "./settings";
 import { useSessions } from "./useSessions";
 import type { GroupMeta } from "./useSessions";
 import { Icon } from "./icons";
 
-type Props = { onBack?: () => void };
 type Status = {
   model?: string;
   ready?: boolean;
@@ -40,15 +38,13 @@ const HEAD_ICON = {
 };
 
 /** 工作台：264px 侧栏（分组树）+ 主区（头部 / 对话 / 产物面板 / 终端） */
-export default function Workspace({ onBack }: Props) {
-  void onBack;
+export default function Workspace() {
   const [openFile, setOpenFile] = useState<{ path: string; root: string } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState<string | undefined>();
   const [collapsed, setCollapsed] = useState(false);
   const [sidePaneOpen, setSidePaneOpen] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [automationOpen, setAutomationOpen] = useState(false);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [toast, setToast] = useState("");
   const [status, setStatus] = useState<Status>({});
@@ -66,12 +62,30 @@ export default function Workspace({ onBack }: Props) {
     archive, remove, restore, touch, refresh, timeLabel, moveToGroup, offline,
   } = useSessions();
 
+  // 全局快捷键必须注册在这里而不是 Sidebar：侧栏收起时 Sidebar 会被卸载，
+  // 之前 Ctrl+N / Ctrl+K 会跟着失效（用户收起侧栏后快捷键全部没反应的根因）。
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+        e.preventDefault();
+        setSearchOpen(false);
+        setNewTaskOpen(true);
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setNewTaskOpen(false);
+        setSearchOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   useEffect(() => {
     // 先用本地缓存点亮界面（无闪烁），再用服务端设置校正
     const s = loadSettings();
     document.documentElement.setAttribute("data-theme", s.theme);
     document.documentElement.style.setProperty("--font-scale", String(s.fontScale));
-
     fetch(API_URL.settings, { cache: "no-store" })
       .then((r) => r.json())
       .then((d: { settings?: Record<string, unknown> }) => {
@@ -148,8 +162,11 @@ export default function Workspace({ onBack }: Props) {
   }
 
   const title = activeSession?.title || "新任务";
-  /** 文件面板的取数根：当前任务所属分组的目录 */
-  const fileRoot = activeGroup?.path || root;
+  /** 文件面板的取数根：当前任务所属分组的目录；没有任务时回落默认分组，
+   *  不再暴露 workspace 根——根是所有分组的父目录，会看到别的分组的文件 */
+  const fileRoot = activeGroup?.path
+    || groups.find((g) => g.name === "默认分组")?.path
+    || root;
 
   /** 头部只放分组名（完整路径在产物面板顶部和 tooltip 里），避免顶栏被长路径挤满 */
   const projectLabel = useMemo(() => {
@@ -189,7 +206,7 @@ export default function Workspace({ onBack }: Props) {
   }
 
   return (
-    <div className="app-shell" aria-hidden={settingsOpen || automationOpen || newTaskOpen || undefined}>
+    <div className={`app-shell${collapsed ? " rail-collapsed" : ""}`}>
       <button
         className={`rail-toggle${collapsed ? " collapsed" : ""}`}
         onClick={() => setCollapsed((v) => !v)}
@@ -244,9 +261,10 @@ export default function Workspace({ onBack }: Props) {
             showToast(`已移到「${g?.name || "分组"}」`);
           }}
           onOpenSettings={openSettings}
-          onOpenAutomations={() => setAutomationOpen(true)}
           onOpenPlugins={() => openSettings("mcp")}
           onOpenSearch={() => setSearchOpen(true)}
+          onToast={showToast}
+          activeGroupId={activeGroup?.id || null}
           offline={offline}
           onRetry={() => { void refresh().catch(() => {}); }}
           ready={Boolean(status.ready)}
@@ -267,7 +285,7 @@ export default function Workspace({ onBack }: Props) {
               {HEAD_ICON.search}
             </button>
             <button
-              className={`icon-btn${sidePaneOpen ? " on" : ""}`}
+              className={`icon-btn panel-btn${sidePaneOpen ? " on" : ""}`}
               title={sidePaneOpen ? "收起产物面板" : "展开产物面板"}
               onClick={() => setSidePaneOpen((v) => !v)}
             >
@@ -318,7 +336,6 @@ export default function Workspace({ onBack }: Props) {
                 root={fileRoot}
                 refreshKey={paneRefresh}
                 onOpenFile={(path) => setOpenFile({ path, root: fileRoot })}
-                onToast={showToast}
               />
             </aside>
           )}
@@ -348,12 +365,6 @@ export default function Workspace({ onBack }: Props) {
         onPick={(id) => { activate(id); setSearchOpen(false); }}
         onOpenFile={(path, root) => { setOpenFile({ path, root }); setSearchOpen(false); }}
         onNew={() => { setSearchOpen(false); setNewTaskOpen(true); }}
-      />
-      <AutomationPage
-        open={automationOpen}
-        onClose={() => setAutomationOpen(false)}
-        onToast={showToast}
-        onRan={() => { void refresh(); }}
       />
       <SettingsPage
         open={settingsOpen}

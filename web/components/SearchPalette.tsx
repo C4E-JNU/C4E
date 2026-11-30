@@ -253,7 +253,7 @@ export default function SearchPalette({
                   onMouseEnter={() => setIdx(i)}
                   onClick={() => activate(row)}
                 >
-                  <span className="pi-kind">{KIND_ICON.session}</span>
+                  <span className="pi-kind"><Icon name={KIND_ICON.session} size={13} /></span>
                   <span className="pi-title">
                     <small className="pi-group">{nameOf(row.s.groupId)}</small>
                     {row.s.title}
