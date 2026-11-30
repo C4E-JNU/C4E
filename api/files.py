@@ -19,7 +19,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, File, Query, UploadFile
 from fastapi.responses import FileResponse
 
-from app import db, paths
+from app import db, media, paths
 
 router = APIRouter(prefix="/api/files", tags=["files"])
 
@@ -178,6 +178,33 @@ async def upload(root: str = "", file: UploadFile = File(...)):
                 out.write(chunk)
         rel = target.relative_to(base).as_posix()
         return {"path": rel, "name": target.name, "size": size, "root": str(base)}
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
+@router.post("/upload-image")
+async def upload_image(root: str = "", file: UploadFile = File(...)):
+    """图片附件：按 magic bytes 验类型，落到工作区 .c4e/images/，返回引用。
+
+    与 /upload 的区别：/upload 是"素材文件，用 @路径读"，这里返回的引用会作为
+    image part 直接进模型请求（主流三段式：中立引用 → adapter → provider wire）。
+    base64 不进事件日志，刷新后从路径读回——对齐 dsh 落盘附件 / ZCode localPath。
+    """
+    try:
+        base = _root(root)  # 复用授权：只能落在已注册分组目录或默认工作区
+        raw = await file.read(media.MAX_IMAGE_BYTES + 1)
+        ref = media.save_image(base, raw, name=file.filename or "image.png",
+                               media=file.content_type or None)
+        return {
+            "type": "image",
+            "path": ref.path,
+            "mediaType": ref.media_type,
+            "name": ref.name,
+            "size": ref.size,
+            "sha256": ref.sha256,
+            "width": ref.width,
+            "height": ref.height,
+        }
     except Exception as exc:
         return {"error": str(exc)}
 

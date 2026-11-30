@@ -74,6 +74,9 @@ export const API_URL = {
   /** POST multipart：用户上传素材到工作区（对照 dsh file-upload / ZCode attachments） */
   filesUpload: (root?: string) =>
     `${API_BASE}/files/upload${root ? `?root=${encodeURIComponent(root)}` : ""}`,
+  /** POST multipart：图片附件落盘到 .c4e/images，返回中立 image part 引用 */
+  filesUploadImage: (root?: string) =>
+    `${API_BASE}/files/upload-image${root ? `?root=${encodeURIComponent(root)}` : ""}`,
   /** POST {messageId}：回滚到该消息刚发出时（日志截断 + 文件还原，ZCode rewind 语义） */
   rewind: (sessionId: string) => `${API_BASE}/sessions/${sessionId}/rewind`,
 };

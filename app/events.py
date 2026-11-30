@@ -41,6 +41,7 @@ ASSISTANT_START = "assistant/start"
 PART_TEXT = "part/text"
 PART_REASONING = "part/reasoning"
 PART_DATA = "part/data"       # AI SDK 自定义 data part（子智能体面板等进度通道）
+PART_IMAGE = "part/image"     # 用户图片附件：只存工作区引用，不存 base64（主流落盘语义）
 TOOL_CALL = "tool/call"
 TOOL_RESULT = "tool/result"
 PRESENT = "present"
@@ -234,6 +235,17 @@ def derive_messages(session_id: str) -> list[dict[str, Any]]:
                     "parts": [{"type": "text", "text": text}] if text else [],
                 }
             )
+            continue
+
+        if etype == PART_IMAGE:
+            # 图片挂在最近一条用户消息上（和 turn/start 同一轮）
+            if messages and messages[-1]["role"] == "user":
+                messages[-1]["parts"].append({
+                    "type": "image", "image": p.get("path") or "",
+                    "mediaType": p.get("mediaType") or "image/png",
+                    "name": p.get("name") or "图片",
+                    "width": p.get("width") or 0, "height": p.get("height") or 0,
+                })
             continue
 
         if etype == ASSISTANT_START:

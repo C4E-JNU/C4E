@@ -18,7 +18,7 @@ export type IconName =
   | "layers" | "frame" | "shield" | "globe" | "link" | "chart"
   | "chevronDown" | "chevronRight" | "terminal" | "diff" | "search"
   | "file" | "dot" | "folder" | "close" | "copy" | "check"
-  | "listTodo" | "paperclip";
+  | "listTodo" | "paperclip" | "image";
 
 const PATHS: Record<IconName, ReactNode> = {
   // 常规设置：三条带滑块的横线
@@ -167,6 +167,14 @@ const PATHS: Record<IconName, ReactNode> = {
   // 上传附件：回形针
   paperclip: (
     <path d="M17.5 11l-6.2 6.2a4 4 0 01-5.7-5.7l7.6-7.6a2.7 2.7 0 013.8 3.8l-7.6 7.6a1.4 1.4 0 01-1.9-1.9l6.5-6.5" />
+  ),
+  // 图片附件：方框 + 山与太阳
+  image: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <circle cx="8.5" cy="9" r="1.5" />
+      <path d="M4 17l4.5-4.5 3 3 3.5-3.5L20 17" />
+    </>
   ),
 };
 

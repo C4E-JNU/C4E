@@ -761,6 +761,16 @@ async def chat(request: Request):
     # 会话 42690063 两轮同文）。编辑/重新生成的语义也要求取末尾——
     # 客户端（ai@7）已经把截断点之后的消息删掉，末尾正是本轮那条。
     user_text = _last_user_text(messages)
+    # 本轮图片附件：前端 sendMessage 的 parts 里带 {type:'image', image:'<工作区引用>'}。
+    # 只取最后一条 user 消息（编辑/重新生成的锚点与文本同源）；只落引用不落字节。
+    image_parts: list[dict] = []
+    if messages and isinstance(messages[-1], dict) and messages[-1].get("role") == "user":
+        for p in messages[-1].get("parts") or []:
+            if not isinstance(p, dict):
+                continue
+            # AI SDK v7 自定义 data part（同 data-subagent）：data 里是中立图片引用
+            if p.get("type") == "data-image" and isinstance(p.get("data"), dict):
+                image_parts.append(p["data"])
 
     session = db.get_session(session_id)
     if session:
@@ -839,6 +849,15 @@ async def chat(request: Request):
     if first_turn_edited:
         # 编辑的是第一问且日志已空：标题跟着新首问走（用户手动改过就不动）
         db.retitle_if_auto(session_id, user_text)
+    # 图片 part 落成独立事件：事件日志是唯一真相，刷新/回滚后还能派生出图片。
+    # 只记工作区引用（.c4e/images/<sha>），不把 base64 塞进 SQLite。
+    for p in image_parts:
+        events.append(session_id, turn["turnId"], events.PART_IMAGE, {
+            "path": p.get("image") or "",
+            "mediaType": p.get("mediaType") or "image/png",
+            "name": p.get("name") or "图片",
+            "width": int(p.get("width") or 0), "height": int(p.get("height") or 0),
+        })
     USAGE["requests"] += 1
 
     async def agen():
@@ -956,7 +975,7 @@ async def _async_frames(
         try:
             # 只传本轮新消息：历史由 checkpointer 按 thread_id 自动恢复，
             # 全量重传会导致消息重复——这是多轮 Agent 最常见的坑。
-            raw = stream_events(agent, messages[-1:], session_id)
+            raw = stream_events(agent, messages[-1:], session_id, workspace=workspace)
             for frame in translate(raw):
                 loop.call_soon_threadsafe(q.put_nowait, frame)
         except Exception as exc:

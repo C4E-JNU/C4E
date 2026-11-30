@@ -134,6 +134,7 @@ tests/
   test_p0.py         P0 批次：todo 校验、glob、后台任务生命周期、上传与重名去重
   test_p1.py         P1 批次：技能发现/加载、计划模式拦截与往返、检查点还原/裁剪、回滚端点
   test_hooks.py      Hooks：两层配置、matcher 三态、输出协议、信任门禁、审计
+  test_multimodal.py 图片输入：magic bytes 嗅探、落盘引用、adapter、非视觉降级、事件派生
   fixtures/          mcp_demo_server.py：MCP 端到端与演示用的示例服务器
 Dockerfile / docker-compose.yml
 workspace/          默认工作区（分组目录建在它下面）
@@ -204,6 +205,14 @@ workspace/          默认工作区（分组目录建在它下面）
     声明一变就失效。PreToolUse 在权限守卫里合并（只收紧不放宽，`updatedInput` 只接受原键
     子集），SessionStart/UserPromptSubmit 的 additionalContext 注入本轮系统提示，审计事件
     `hook/invoked`/`hook/result` log-only 不进 UI。设置页「Hooks 钩子」逐条审阅信任。
+21. **多模态图片输入 = 三段式中立引用**（`app/media.py`）：对照 dsh attachment 与 ZCode
+    attachments 的共性——magic bytes 嗅探 MIME（不信 File.type）、落盘到 `.c4e/images/`
+    按 sha256 去重（不进快照、不污染产物）、每条最多 8 张 / 单张 20MiB。前端用 AI SDK v7
+    的自定义 data part（`data-image`，同 `data-subagent`）传**工作区引用而不是 base64**；
+    `app/agent.py` 的 `_image_part_to_block` 是唯一 adapter，读盘转 OpenAI-compatible
+    `image_url` data URL，不让 provider wire 散到组件里。非视觉模型按 dsh 的占位文本语义
+    降级（`[image omitted ...]`），不硬发 400；图片作为 `part/image` 事件落日志，刷新后
+    能从引用派生出缩略图。
 
 ## 当前能力边界
 
@@ -213,15 +222,18 @@ workspace/          默认工作区（分组目录建在它下面）
 子智能体（task 工具 + 实时面板）、富文本渲染与文件预览、消息复制/编辑/重新生成、消息排队（busy 时提交自动补发）、文件上传（composer 回形针 → @路径引用）、
 检查点/回滚（每轮前 zip 快照 + 消息与文件同刀还原）、Skills（工作区+全局两作用域，metadata 进 prompt + load_skill 按需加载）、
 Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测提示、Hooks（五事件 + 两层配置 + 项目 hook 信任审批）、
+多模态图片输入（magic bytes 校验 + 落盘引用 + 唯一 adapter + 非视觉降级）、
 全屏设置、桌面端、单镜像部署。
 
-尚未落地（按优先级，均有 dsh/ZCode 源码级参照）：多模态图片输入（依赖视觉模型）、
-终端 PTY（WebSocket）、向量索引（当前文件搜索是实时扫描，工作区很大时需要索引）。
+尚未落地（按优先级）：终端 PTY（WebSocket）。
+向量索引**明确不做**：dsh / ZCode 源码里都没有 embedding 向量检索（无 sqlite-vec/FAISS/embedding 调用），
+主流对历史是 LLM 摘要、对文件是实时 ripgrep、对记忆是 LLM 选文件、对工具结果是落盘占位符——
+补向量索引属于特化，没有明确授权不偏离主流。
 
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 68 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 77 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 

@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import threading
@@ -34,7 +35,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_deepseek import ChatDeepSeek
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from . import checkpoints, events, hooks, mcp, memory, permissions, plan, settings_store, skills
+from . import checkpoints, events, hooks, mcp, media, memory, permissions, plan, settings_store, skills
 from .config import settings
 from .mcp_tools import build_mcp_tools
 from .tools import TOOLS
@@ -270,7 +271,17 @@ def rebuild_thread_from_events(session_id: str) -> None:
                 p.get("text", "") for p in parts
                 if isinstance(p, dict) and p.get("type") == "text"
             ).strip()
-            if text:
+            images = [p for p in parts if isinstance(p, dict) and p.get("type") == "image"]
+            if images:
+                content: list[dict] = []
+                if text:
+                    content.append({"type": "text", "text": text})
+                for p in images:
+                    content.append(_image_part_to_block(
+                        p, workspace=str(paths.current_cwd()), supports_image=_supports_image()
+                    ))
+                lc.append(HumanMessage(content=content))
+            elif text:
                 lc.append(HumanMessage(content=text))
             continue
         # 助手消息：连续 tool part 归成一次工具调用组，连续 text 拼正文
@@ -307,24 +318,78 @@ def rebuild_thread_from_events(session_id: str) -> None:
     agent.update_state(config, {"messages": lc})
 
 
-def to_langchain_messages(ui_messages: list[dict]) -> list:
+def _supports_image(model_name: str | None = None) -> bool:
+    """模型能力判定：唯一入口，主流是"按模型声明的输入模态决定"。
+
+    我们接的是 DeepSeek，deepseek-chat 当前非视觉；显式带 vision 字样的模型
+    （或用户在设置里切的视觉模型）才允许图片。判不准时按保守口径（不放行），
+    因为强行给非视觉模型发 image_url 会 400，整轮白费。
+    """
+    name = (model_name or str(settings_store.values().get("model.name") or "")).lower()
+    return "vision" in name or "vl" in name or "image" in name or "4o" in name or "claude" in name
+
+
+def _image_part_to_block(p: dict, *, workspace: str | None = None,
+                         supports_image: bool = True) -> dict:
+    """中立 image part → 唯一的 provider 适配点（OpenAI-compatible image_url）。
+
+    主流两家都把 provider wire 收口在一个 adapter（dsh serialize.ts:74-79、
+    ZCode transform.ts:535-545）；我们这里只拼一次，不让 image_url 散到别处。
+    非视觉模型按 dsh 的占位文本语义（content.ts:79-82），不硬塞图片。
+    """
+    ref = p.get("image") or p.get("path") or ""
+    name = p.get("name") or "图片"
+    if not supports_image:
+        digest = hashlib.sha256(str(ref).encode("utf-8")).hexdigest()[:8]
+        return {
+            "type": "text",
+            "text": f"[image omitted because this model accepts text only; attachment sha256:{digest}]（{name}）",
+        }
+    root = workspace or paths.current_cwd()
+    data = media.resolve_image(root, {"path": ref}) if isinstance(ref, str) and ref else None
+    if not data:
+        return {"type": "text", "text": f"[图片不存在或已删除：{name}（{ref}）]"}
+    media_type = p.get("mediaType") or "image/png"
+    return {
+        "type": "image_url",
+        "image_url": {"url": media.to_data_url(data, media_type), "detail": "auto"},
+    }
+
+
+def to_langchain_messages(ui_messages: list[dict], *, workspace: str | None = None,
+                          supports_image: bool | None = None) -> list:
     """AI SDK UIMessage[] → LangChain messages。
 
     AI SDK 发来的每条消息形如 {role, parts:[{type:'text', text:'...'}]}。
-    这里只取文本部分；工具轨迹由服务端生成，不信任前端传回的工具消息。
+    图片 part 是中立结构 {type:'image', image:'<工作区路径>', mediaType, name}，
+    在 _image_part_to_block 里统一转成 provider 格式；工具轨迹由服务端生成，
+    不信任前端传回的工具消息。
     """
+    if supports_image is None:
+        supports_image = _supports_image()
     out = []
     for m in ui_messages:
         role = m.get("role")
-        text = "".join(
-            p.get("text", "")
-            for p in m.get("parts", [])
-            if isinstance(p, dict) and p.get("type") == "text"
-        )
-        if not text:
+        parts = [p for p in m.get("parts", []) if isinstance(p, dict)]
+        text = "".join(p.get("text", "") for p in parts if p.get("type") == "text")
+        # AI SDK v7 自定义 data part：data-image 的 data 里是中立图片引用
+        images = [
+            p["data"] for p in parts
+            if p.get("type") == "data-image" and isinstance(p.get("data"), dict)
+        ]
+        if not text and not images:
             continue
         if role == "user":
-            out.append(HumanMessage(content=text))
+            content: list[dict] = []
+            if text.strip():
+                content.append({"type": "text", "text": text})
+            for p in images:
+                content.append(_image_part_to_block(p, workspace=workspace,
+                                                    supports_image=supports_image))
+            # 只有一条纯文本块时用字符串（兼容既有纯文本链路）；有图片块
+            # （含非视觉降级文本）时用块列表，不能把降级信息丢掉。
+            plain = len(content) == 1 and content[0]["type"] == "text"
+            out.append(HumanMessage(content=content[0]["text"] if plain else content))
         elif role == "assistant":
             out.append(AIMessage(content=text))
         elif role == "system":
@@ -332,13 +397,15 @@ def to_langchain_messages(ui_messages: list[dict]) -> list:
     return out
 
 
-def stream_events(agent, ui_messages: list[dict], session_id: str):
+def stream_events(agent, ui_messages: list[dict], session_id: str,
+                  workspace: str | None = None):
     """同步事件流生成器：把 LangGraph 的 stream 事件吐给上层翻译协议。
 
     thread_id = session_id 是生产级多轮的关键——同一会话续接，不同会话隔离。
+    workspace 用于把中立图片引用读回字节（adapter 层），缺省回落当前 cwd。
     """
     config = {"configurable": {"thread_id": session_id}}
-    inputs = {"messages": to_langchain_messages(ui_messages)}
+    inputs = {"messages": to_langchain_messages(ui_messages, workspace=workspace)}
     # stream_mode="messages" 产出 (chunk, meta) 二元组：
     #   chunk 是 AIMessageChunk / ToolMessage，meta 带 langgraph_node。
     # 协议翻译器靠这三类信号区分「工具调用 / 工具结果 / 文本增量」。
