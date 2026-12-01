@@ -25,6 +25,11 @@
     turn/diff       {items: [...]}             轮次前后目录快照差异（"我实际改了什么"）
     turn/end        {status, durationMs}
     notice          {level, text}              系统提示（如上下文被压缩）
+    compact         {summary, keepFrom, ...}   一次压缩：摘要 + 边界消息 id + 省下的量
+
+注意 compact 的语义（对照 dsh 的 compaction）：被压掉的原文**不从日志删除**，
+只是新增一条"从 keepFrom 开始才进模型上下文"的记录。日志仍可完整回放，
+界面仍显示全部历史——压缩只改变模型看见的投影。
 """
 from __future__ import annotations
 
@@ -48,6 +53,7 @@ PRESENT = "present"
 TURN_DIFF = "turn/diff"
 TURN_END = "turn/end"
 NOTICE = "notice"
+COMPACT = "compact"
 
 
 def append(session_id: str, turn_id: str, etype: str, payload: dict[str, Any]) -> int:
@@ -196,6 +202,45 @@ def last_seq(session_id: str) -> int:
 
 def has_events(session_id: str) -> bool:
     return last_seq(session_id) > 0
+
+
+def compaction(session_id: str) -> dict[str, Any] | None:
+    """最近一次压缩记录；没有压过返回 None。
+
+    只取最后一条：压缩是叠加的（第二次是在第一次摘要的基础上再压），
+    模型侧的投影只需要最新那条边界，历史边界没有意义。
+    """
+    with db.connect() as conn:
+        row = conn.execute(
+            "SELECT seq, payload, created_at FROM session_events "
+            "WHERE session_id = ? AND type = ? ORDER BY seq DESC LIMIT 1",
+            (session_id, COMPACT),
+        ).fetchone()
+    if not row:
+        return None
+    try:
+        payload = json.loads(row["payload"])
+    except ValueError:
+        return None
+    return {**payload, "seq": int(row["seq"]), "at": int(row["created_at"] * 1000)}
+
+
+def compactions(session_id: str) -> list[dict[str, Any]]:
+    """全部压缩记录（新→旧）：给界面展示「压过几次、各省了多少」。"""
+    with db.connect() as conn:
+        rows = conn.execute(
+            "SELECT seq, payload, created_at FROM session_events "
+            "WHERE session_id = ? AND type = ? ORDER BY seq DESC",
+            (session_id, COMPACT),
+        ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        try:
+            out.append({**json.loads(r["payload"]), "seq": int(r["seq"]),
+                        "at": int(r["created_at"] * 1000)})
+        except ValueError:
+            continue
+    return out
 
 
 # ---------------- 投影：事件 → UIMessage[] ----------------

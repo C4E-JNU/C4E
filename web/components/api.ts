@@ -13,6 +13,8 @@ export const API_URL = {
   deliverables: (id: string) =>
     `${API_BASE}/sessions/${encodeURIComponent(id)}/deliverables`,
   context: (id: string) => `${API_BASE}/sessions/${encodeURIComponent(id)}/context`,
+  // 手动压缩：主流 /compact 的 GUI 等价物（我们是 Web 产品，不做斜杠命令）
+  compact: (id: string) => `${API_BASE}/sessions/${encodeURIComponent(id)}/compact`,
   tools: `${API_BASE}/tools`,
   groups: `${API_BASE}/groups`,
   group: (id: string) => `${API_BASE}/groups/${encodeURIComponent(id)}`,
@@ -115,6 +117,8 @@ export type ToolSpec = {
 
 export type ContextInfo = {
   tokens: number;
+  /** 模型每轮实际吃到的输入 = 会话 + 系统提示 + 约定 + 记忆（= breakdown 各项之和） */
+  totalTokens?: number;
   budget: number;
   ratio: number;
   messages: number;
@@ -126,6 +130,37 @@ export type ContextInfo = {
   keepMessages?: number;
   /** 三层记忆本轮实际注入的 token 数 */
   memTokens?: number;
+  /** 压缩前的全量占用：和 tokens 对比着看才知道手动压缩省了多少 */
+  rawTokens?: number;
+  rawMessages?: number;
+  /** 分层压缩的前置阶段：先裁旧工具结果的触发点 */
+  pruneTokens?: number;
+  prune?: boolean;
+  compacted?: boolean;
+  compaction?: { count: number; last?: CompactStat | null; history?: CompactStat[] };
+  /** 各类内容各占多少：只给总数，用户不知道该压哪一块 */
+  breakdown?: ContextBreakdown;
+};
+
+export type CompactStat = {
+  summary?: string;
+  keepFrom?: string;
+  items?: number;
+  before?: number;
+  after?: number;
+  saved?: number;
+  manual?: boolean;
+  at?: number;
+};
+
+export type ContextBreakdown = {
+  system: number;
+  instructions: number;
+  memory: number;
+  text: number;
+  tools: number;
+  toolCalls: number;
+  note?: string;
 };
 
 /** 后端参数 schema：设置页按它渲染，不在前端硬编码滑块 */

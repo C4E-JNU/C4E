@@ -694,20 +694,80 @@ function Composer({
 
 /* ---------------- 主体 ---------------- */
 
-/** 上下文页脚：让"什么时候会开始忘事"变成可见的数字，而不是突然报错 */
-function ContextBar({ info, busy, onOpen }: { info?: ContextInfo | null; busy: boolean; onOpen?: () => void }) {
+/** 上下文页脚：让"什么时候会开始忘事"变成可见的数字，而不是突然报错。
+ *
+ * 两个信息密度上的选择（2026-12-01）：
+ * 1. 进度条按类别分段（工具结果 / 对话文本 / 记忆 / 系统与约定）。只给一个总数，
+ *    用户看到 60% 也不知道该压哪一块——工具输出堆的和历史对话太长，处理方式不同。
+ * 2. 「立即压缩」放在这里而不是埋进设置页：主流 CLI 是 /compact，我们是 Web，
+ *    等价物就是这个按钮，位置要贴着占用条（用户正是在看到数字时才想压）。
+ */
+function ContextBar({
+  info, busy, onOpen, onCompact, compacting,
+}: {
+  info?: ContextInfo | null;
+  busy: boolean;
+  onOpen?: () => void;
+  onCompact?: () => void;
+  compacting?: boolean;
+}) {
   if (!info) return null;
   const pct = Math.min(100, Math.round((info.ratio || 0) * 100));
   const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
   const trigger = info.triggerTokens ? k(info.triggerTokens) : "80%";
-  const tip = `到 ${trigger} tokens 触发压缩（${info.strategy || "summary"}）；记忆占 ${info.memTokens ?? 0}。点击调整预算与压缩方式。`;
+  const b = info.breakdown;
+  const segs = b
+    ? [
+        { cls: "seg-tools", v: b.tools, label: "工具结果" },
+        { cls: "seg-text", v: b.text, label: "对话文本" },
+        { cls: "seg-mem", v: b.memory, label: "记忆" },
+        { cls: "seg-sys", v: b.system + (b.instructions || 0), label: "系统与约定" },
+      ].filter((s) => s.v > 0)
+    : [];
+  const tip = [
+    `到 ${trigger} tokens 触发压缩（${info.strategy || "summary"}）`,
+    info.pruneTokens ? `先裁旧工具结果：${k(info.pruneTokens)}` : "",
+    b ? "—— 占用构成 ——" : "",
+    ...segs.map((s) => `${s.label} ${s.v}`),
+    info.compacted && info.rawTokens
+      ? `已压缩过：原始 ${k(info.rawTokens)} → 现在 ${k(info.tokens)}`
+      : "",
+    "点击打开上下文设置",
+  ].filter(Boolean).join("\n");
   return (
     <div className="ctx-bar" title={tip} onClick={onOpen} role={onOpen ? "button" : undefined}>
-      <span className="ctx-track"><span className="ctx-fill" style={{ width: `${pct}%` }} /></span>
+      <span className="ctx-track">
+        {segs.length ? (
+          segs.map((s) => (
+            <span
+              key={s.cls}
+              className={`ctx-seg ${s.cls}`}
+              style={{ width: `${Math.min(100, (s.v / Math.max(1, info.budget)) * 100)}%` }}
+            />
+          ))
+        ) : (
+          <span className="ctx-fill" style={{ width: `${pct}%` }} />
+        )}
+      </span>
       <span className="ctx-num">{k(info.tokens)} / {k(info.budget)}</span>
       <span className="ctx-turn">{info.messages} 条消息</span>
       {Boolean(info.memTokens) && <span className="ctx-mem">记忆 {k(info.memTokens || 0)}</span>}
+      {info.compacted && <span className="ctx-badge">已压缩</span>}
       {busy && <span className="ctx-live">生成中</span>}
+      {onCompact && !busy && (
+        <button
+          type="button"
+          className="ctx-compact"
+          disabled={compacting}
+          title="把较早的对话压成一条摘要，保留最近若干条；原文不删，只是模型不再看到"
+          onClick={(e) => {
+            e.stopPropagation();
+            onCompact();
+          }}
+        >
+          {compacting ? "压缩中…" : "压缩"}
+        </button>
+      )}
     </div>
   );
 }
@@ -741,6 +801,8 @@ export default function ChatView({
   const [input, setInput] = useState("");
   const [perm, setPerm] = useState<PermissionState | null>(null);
   const [approvals, setApprovals] = useState<Approval[]>([]);
+  /** 手动压缩进行中：按钮要显示进度并禁用，避免连点发两次模型调用 */
+  const [compacting, setCompacting] = useState(false);
   /** 用户刚在输入框里换的模型：先本地生效，免得等下一次 /api/status 轮询才变。
    *  useChat 挂载时 /api/status 往往还没回来，model 是 undefined；只把 prop 当
    *  初始值会让药丸永远停在"默认模型"。所以 prop 到位后跟上，但用户手动选过就不再覆盖。 */
@@ -776,6 +838,28 @@ export default function ChatView({
   }, []);
 
   const busy = status === "streaming" || status === "submitted";
+
+  /** 手动压缩：主流 /compact 的 GUI 等价物。失败原因原样展示（后端给的是
+   *  可读文案：还在跑 / 没历史可压 / 摘要失败），不要笼统说"压缩失败"。 */
+  const doCompact = useCallback(async () => {
+    if (!id || compacting) return;
+    setCompacting(true);
+    try {
+      const r = await fetch(API_URL.compact(id), { method: "POST" });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.detail || "压缩失败");
+      const saved = Number(d.saved || 0);
+      setToast(
+        `已压缩 ${d.items || 0} 条，省下 ${saved >= 1000 ? `${(saved / 1000).toFixed(1)}k` : saved} tokens`
+      );
+      onTurnEnd?.(); // 让外层重新拉 /context 与历史
+    } catch (e) {
+      setToast(e instanceof Error ? e.message : "压缩失败");
+    } finally {
+      setCompacting(false);
+      window.setTimeout(() => setToast(""), 3200);
+    }
+  }, [id, compacting, onTurnEnd]);
 
   // 排队补发：只在 busy→idle 的转折点发下一条（用 ref 记上一拍状态，避免
   // "队列里剩多条时连发"——sendMessage 的 status 变更比状态渲染慢一拍）。
@@ -1004,7 +1088,13 @@ export default function ChatView({
               </button>
             ))}
           </div>
-          <ContextBar info={context} busy={busy} onOpen={onOpenContext} />
+          <ContextBar
+            info={context}
+            busy={busy}
+            onOpen={onOpenContext}
+            onCompact={id ? doCompact : undefined}
+            compacting={compacting}
+          />
         </div>
       </div>
     );
@@ -1157,7 +1247,13 @@ export default function ChatView({
       {approvals.slice(0, 1).map((a) => (
         <ApprovalDock key={a.id} item={a} onDecide={decideApproval} busy={busy} />
       ))}
-      <ContextBar info={context} busy={busy} onOpen={onOpenContext} />
+      <ContextBar
+            info={context}
+            busy={busy}
+            onOpen={onOpenContext}
+            onCompact={id ? doCompact : undefined}
+            compacting={compacting}
+          />
       <Composer
         value={input}
         onChange={setInput}

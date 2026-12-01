@@ -117,3 +117,70 @@ def spill_files(root: Path | None = None) -> list[dict]:
         out.append({"name": p.name, "path": f"{SPILL_DIR}/{p.name}", "size": st.st_size,
                     "mtime": int(st.st_mtime)})
     return out
+
+
+def breakdown(session_id: str, group_id: str | None, values: dict,
+              mem_tokens: int = 0) -> dict:
+    """上下文占用明细：系统提示 / 约定 / 记忆 / 对话文本 / 工具结果 各占多少。
+
+    主流对照：dsh 的 `ctx.tokenMeter` 暴露 `contextBreakdown`，Cursor 与 Claude
+    Code 的占用面板也按类别分段。只给一个总数，用户看到 60% 也不知道该压哪儿——
+    是工具输出堆的，还是历史对话太长，处理方式完全不同。
+
+    工具 schema 本身也占额度，但精确计量要把全部 schema 喂给计数函数，
+    成本高于收益（且各 provider 的封装开销不同），这里不列，用 note 说明。
+    所有数字都是估算（见 count_tokens），用于"哪一块大"已经足够。
+    """
+    from . import events, graph, instructions, providers, skills
+    from .config import settings
+    from .paths import current_cwd
+
+    base = count_tokens(settings.system_prompt) + count_tokens(str(values.get("prompt.append") or ""))
+    sys_block = base
+    for chunk in (providers.prompt_section(), skills.prompt_section(), graph.prompt_section()):
+        sys_block += count_tokens(chunk or "")
+    conv = 0
+    try:
+        conv = count_tokens(instructions.prompt_section(current_cwd()))
+    except OSError:
+        conv = 0
+
+    text_tokens = 0
+    tool_tokens = 0
+    tool_calls = 0
+    for m in events.derive_messages(session_id):
+        for p in m.get("parts") or []:
+            if not isinstance(p, dict):
+                continue
+            ptype = str(p.get("type") or "")
+            if ptype in ("text", "reasoning"):
+                text_tokens += count_tokens(p.get("text") or "")
+            elif ptype.startswith("tool-"):
+                tool_calls += 1
+                tool_tokens += count_tokens(str(p.get("input") or ""))
+                tool_tokens += count_tokens(str(p.get("output") or ""))
+            elif ptype == "image":
+                text_tokens += 200  # 图片按块计费，粗估一个固定值
+
+    return {
+        "system": sys_block,
+        "instructions": conv,
+        "memory": int(mem_tokens),
+        "text": text_tokens,
+        "tools": tool_tokens,
+        "toolCalls": tool_calls,
+        "note": "估算值；工具定义（schema）本身的开销未计入",
+    }
+
+
+# breakdown 里属于"token 占用"的键。toolCalls / note 是元信息，不参与求和的。
+BREAKDOWN_TOKEN_KEYS = ("system", "instructions", "memory", "text", "tools")
+
+
+def breakdown_total(bd: dict) -> int:
+    """明细各项之和 = 模型本轮实际吃到的输入量。
+
+    单独成函数是为了让接口和界面用同一个口径：一旦两处各算一遍，
+    迟早出现"明细加起来一千、总数写着二十八"这种自相矛盾的读数。
+    """
+    return sum(int(bd.get(k) or 0) for k in BREAKDOWN_TOKEN_KEYS)

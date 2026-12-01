@@ -39,6 +39,7 @@ import re
 import string
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -55,7 +56,8 @@ from app import checkpoints, context as ctx_util, hooks
 from app import db, events, media, memory, ocr, paths, present, permissions, search, snapshot, web
 from app import agents_store, auth, custom_tools, mcp, settings_store, skills, subagent, workflows
 from app import providers
-from app.agent import get_agent, rebuild_thread_from_events, stream_events
+from app import compact, env_context, instructions, provider_errors
+from app.agent import get_agent, last_finish_reason, rebuild_thread_from_events, reset_finish_reason, stream_events
 from app.config import settings
 from app.scheduler import execute as run_automation, next_run_ts, scheduler_loop
 from app import tools as tools_module
@@ -743,28 +745,84 @@ def session_deliverables(session_id: str):
 
 @app.get("/api/sessions/{session_id}/context")
 def session_context(session_id: str):
-    """上下文占用：给页脚显示"还剩多少额度"，以及解释什么时候会触发压缩。"""
+    """上下文占用：给页脚显示"还剩多少额度"，以及解释什么时候会触发压缩。
+
+    读数是**压缩后模型实际看到的量**（compact.effective）：压过之后还按全量
+    显示，用户会看到一个永远降不下来的数字，以为压缩没生效。原来的全量另给
+    rawTokens，界面对比着看才知道省了多少。
+    """
     session = db.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="session not found")
-    messages = events.derive_messages(session_id)
-    tokens = ctx_util.count_message_tokens(messages)
     group = db.group_for_session(session_id)
     values = settings_store.values()
+    eff = compact.effective(session_id)
     mem = memory.compose(session_id, (group or {}).get("id"), values)
+    bd = ctx_util.breakdown(
+        session_id, (group or {}).get("id"), values, mem["tokens"]
+    )
+    # 两个口径必须分开说清楚，否则界面会自相矛盾：
+    #   tokens       = 会话消息（压缩能动的部分，框架中间件数的就是它）
+    #   totalTokens  = 模型每轮实际吃到的输入 = 会话 + 系统提示 + 约定 + 记忆
+    # 明细各项相加必然等于 totalTokens，用户对得上账才不会怀疑"数字是假的"。
+    total = ctx_util.breakdown_total(bd)
     return {
-        "tokens": tokens,
+        "tokens": eff["tokens"],
+        "totalTokens": total,
+        "rawTokens": eff["rawTokens"],
         "budget": values["ctx.budget"],
-        "ratio": ctx_util.ratio(tokens),
+        "ratio": ctx_util.ratio(eff["tokens"]),
         "triggerTokens": ctx_util.trigger_tokens(),
+        "pruneTokens": max(1000, int(values["ctx.budget"] * values["ctx.pruneAt"])),
+        "prune": values["ctx.prune"],
         "compactAt": values["ctx.compactAt"],
         "strategy": values["ctx.strategy"],
         "keepMessages": values["ctx.keepMessages"],
         "memTokens": mem["tokens"],
-        "messages": len(messages),
+        "messages": eff["count"],
+        "rawMessages": eff["rawCount"],
+        "compacted": eff["compacted"],
+        "compaction": compact.describe(session_id),
+        "breakdown": bd,
         "turns": events.turns(session_id),
         "spills": ctx_util.spill_files(Path(group["path"])) if group else [],
     }
+
+
+# 同一会话的压缩串行化：连点两次不该发两次模型调用
+_COMPACTING: set[str] = set()
+_COMPACT_LOCK = threading.Lock()
+
+
+@app.post("/api/sessions/{session_id}/compact")
+def compact_session(session_id: str, keep: int = 0):
+    """手动压缩：立刻把较早的对话压成一条摘要（主流 /compact 的 GUI 等价物）。
+
+    失败文案照 dsh 的做法给稳定、可展示的原因，而不是抛一个 traceback：
+    正在跑、没历史可压、模型没给出有用摘要，是三种完全不同的处理方式。
+    """
+    if not db.get_session(session_id):
+        raise HTTPException(status_code=404, detail="session not found")
+    if db.running_sessions().get(session_id):
+        raise HTTPException(status_code=409, detail="这一轮还在跑，结束后再压缩")
+    with _COMPACT_LOCK:
+        if session_id in _COMPACTING:
+            raise HTTPException(status_code=409, detail="已经在压缩中，请稍候")
+        _COMPACTING.add(session_id)
+    group = db.group_for_session(session_id)
+    token = paths.set_cwd(group["path"]) if group else None
+    try:
+        out = compact.summarize_now(session_id, keep or None)
+    except Exception as exc:  # noqa: BLE001 - 摘要失败要原样告诉用户
+        raise HTTPException(status_code=502, detail=f"摘要失败：{exc}") from exc
+    finally:
+        if token is not None:
+            paths.reset_cwd(token)
+        with _COMPACT_LOCK:
+            _COMPACTING.discard(session_id)
+    if not out.get("ok"):
+        raise HTTPException(status_code=400, detail=out.get("detail") or "无法压缩")
+    return {"ok": True, **out, "context": session_context(session_id)}
 
 
 # ---------------- 权限与审批 ----------------
@@ -1442,6 +1500,17 @@ async def _async_frames(
         # 记忆一轮只拼一次：中间多步工具调用看到的是同一份背景
         block = memory.compose(session_id, group["id"])["text"]
         mtoken = memory.set_block(block)
+        # 运行环境（时间/目录/git）同样一轮算一次：每步重算会让系统提示持续
+        # 变化，前缀缓存全部失效。距上条消息的间隔用上一轮结束时间估算。
+        elapsed = None
+        try:
+            prev = events.turns(session_id, limit=2)
+            prev_at = next((t.get("at") for t in prev if t.get("at")), None)
+            if prev_at:
+                elapsed = int((time.time() * 1000 - int(prev_at)) / 60000)
+        except Exception:  # noqa: BLE001 - 时间信息不该影响本轮
+            elapsed = None
+        etoken = env_context.set_block(env_context.build(workspace, elapsed))
         before = snapshot.take(workspace)
         # 轮前文件快照（对照 ZCode git checkpoint）：回滚 = 会话截断 + 文件还原，
         # 两者必须同刀。失败不抛——快照是保险，不该弄坏这轮对话。
@@ -1478,7 +1547,12 @@ async def _async_frames(
                 loop.call_soon_threadsafe(q.put_nowait, frame)
             return saw
 
+        def emit_error(text: str) -> None:
+            err = json.dumps({"type": "error", "errorText": text}, ensure_ascii=False)
+            loop.call_soon_threadsafe(q.put_nowait, f"data: {err}\n\n")
+
         try:
+            reset_finish_reason()
             emit_stream()
         except Exception as exc:
             # 用户特化（2026-11-30）：默认多模态，provider 明确拒绝图片时才 OCR
@@ -1502,12 +1576,48 @@ async def _async_frames(
                 try:
                     emit_stream(fallback)  # OCR 后重试这一轮
                 except Exception as exc2:
-                    err = json.dumps({"type": "error", "errorText": str(exc2)}, ensure_ascii=False)
-                    loop.call_soon_threadsafe(q.put_nowait, f"data: {err}\n\n")
+                    emit_error(str(exc2))
+            elif (settings_store.values().get("ctx.overflowRetry", True)
+                  and provider_errors.is_context_overflow(exc)):
+                # 撞模型窗口的救场（对照 ZCode reactive-compact / dsh
+                # compactIfNeeded 的 context-overflow 触发）：先压一次再重试，
+                # 而不是把这个字面报错丢给用户——他不知道该删什么。
+                # 只重试一次：压完还溢出说明单条消息本身就超窗口，再试没意义。
+                try:
+                    res = compact.summarize_now(session_id)
+                except Exception as exc2:  # noqa: BLE001 - 压缩失败也要给原始原因
+                    res = {"ok": False, "detail": str(exc2)}
+                events.append(session_id, ck_turn or "turn", events.NOTICE, {
+                    "kind": "overflow-compact",
+                    "text": (
+                        f"上下文超出模型窗口，已自动压缩（{res.get('items', 0)} 条 → "
+                        f"{res.get('after', 0)} tokens）后重试"
+                        if res.get("ok")
+                        else f"上下文超出模型窗口，自动压缩未成功：{res.get('detail')}"
+                    ),
+                })
+                if res.get("ok"):
+                    try:
+                        emit_stream()
+                    except Exception as exc3:
+                        emit_error(str(exc3))
+                else:
+                    emit_error(
+                        "上下文超出模型窗口，自动压缩没能解决"
+                        f"（{res.get('detail') or '原因未知'}）。"
+                        "可以新建一个任务，或在「上下文与压缩」里把预算调小、开启分层裁剪。"
+                    )
             else:
-                err = json.dumps({"type": "error", "errorText": str(exc)}, ensure_ascii=False)
-                loop.call_soon_threadsafe(q.put_nowait, f"data: {err}\n\n")
+                emit_error(str(exc))
         finally:
+            # 最后一次模型调用仍是"被输出上限截断"：明确告诉用户没写完、是上限卡住的，
+            # 而不是让他自己猜为什么话到一半停了。
+            if provider_errors.is_truncation_reason(last_finish_reason()):
+                events.append(session_id, ck_turn or "turn", events.NOTICE, {
+                    "kind": "output-truncated",
+                    "text": "输出达到单次上限，自动续写次数也用尽了。可以在「模型设置」里"
+                            "提高单次输出上限（max_tokens），或让我分几次写。",
+                })
             subagent.reset_emitter(semit)
             box["presented"] = present.drain()
             box["changed"] = [
@@ -1519,6 +1629,7 @@ async def _async_frames(
             permissions.reset_session(stoken)
             hooks.reset_turn_context(htoken)
             memory.reset_block(mtoken)
+            env_context.reset_block(etoken)
             loop.call_soon_threadsafe(q.put_nowait, None)
 
     asyncio.create_task(asyncio.to_thread(pump))

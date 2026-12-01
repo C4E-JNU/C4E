@@ -25,17 +25,19 @@ from pathlib import Path
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
-    ClearToolUsesEdit,
-    ContextEditingMiddleware,
+    AgentMiddleware,
     SummarizationMiddleware,
     dynamic_prompt,
+    hook_config,
 )
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, RemoveMessage, SystemMessage, ToolMessage
+from langchain_core.messages.utils import count_tokens_approximately
 from langchain_deepseek import ChatDeepSeek
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
-from . import agents_store, checkpoints, custom_tools, events, graph, hooks, mcp, media, memory, permissions, plan, providers, settings_store, skills
+from . import agents_store, checkpoints, custom_tools, env_context, events, graph, hooks, instructions, mcp, media, memory, paths, permissions, plan, providers, provider_errors, settings_store, skills
 from .config import settings
 from .mcp_tools import build_mcp_tools
 from .tools import TOOLS
@@ -80,26 +82,153 @@ def _build_model(cfg: dict):
     return ChatOpenAI(base_url=spec["base_url"] or None, **common)
 
 
-def _build_middleware(cfg: dict):
-    """上下文压缩：三种方式都是框架自带实现，不手写摘要逻辑。
+PRUNE_MARK = "…（此工具结果已裁剪，原文不在上下文里）…"
 
-    - summary：SummarizationMiddleware。到阈值把较早的消息压成结构化摘要
-      （SESSION INTENT / SUMMARY / ARTIFACTS / NEXT STEPS），保留最近 N 条。
-    - clear：ContextEditingMiddleware + ClearToolUsesEdit。Anthropic 的 context
-      editing 语义：只把旧工具结果换成占位符，对话文本原样保留。适合"工具输出
-      很长、但对话本身不长"的编码任务。
+
+def _prune_text(text: str, head: int = 900, tail: int = 300) -> str:
+    """超长工具结果 → 头 + 裁剪标记 + 尾。已裁过的原样返回，避免反复裁成渣。"""
+    if not text or PRUNE_MARK in text or len(text) <= head + tail + 200:
+        return text
+    return text[:head] + f"\n{PRUNE_MARK}\n" + text[-tail:]
+
+
+class PruneToolResults(AgentMiddleware):
+    """压缩的前置阶段：把历史里超预算的旧工具结果裁掉，腾出空间。
+
+    为什么自己写而不用框架的 ContextEditingMiddleware（2026-12-01）
+    --------------------------------------------------------------
+    框架那个是 `wrap_model_call`，只对**本次请求**的 messages 做 deepcopy
+    裁剪，**不写回状态**；而 SummarizationMiddleware 是 `before_model`，
+    数的是 `state["messages"]`。两者简单串起来的效果是：裁剪完全不影响摘要
+    判断，状态还越滚越大，每一步都白裁一遍。
+    dsh 的做法是 `compaction-tool-result-pruner` 与 `compaction-basic` 并列
+    挂载、pruner 先跑，裁完压力可能就已经解除、不必再花一次模型调用。这里
+    按同样语义实现成 before_model，并把新状态返回，裁剪才真正生效。
+
+    保留最近 keep 条工具结果不动：正在推进的那几步往往要用到刚拿到的输出。
+    """
+
+    def __init__(self, *, trigger: int, keep: int = 3,
+                 head: int = 900, tail: int = 300) -> None:
+        super().__init__()
+        self.trigger = int(trigger)
+        self.keep = max(0, int(keep))
+        self.head = int(head)
+        self.tail = int(tail)
+
+    def before_model(self, state, runtime):  # noqa: ARG002 - 框架签名
+        msgs = state.get("messages") or []
+        if not msgs or count_tokens_approximately(msgs) <= self.trigger:
+            return None
+        tool_idx = [i for i, m in enumerate(msgs) if isinstance(m, ToolMessage)]
+        keep_idx = set(tool_idx[-self.keep:]) if self.keep else set()
+        out: list = []
+        changed = False
+        for i, m in enumerate(msgs):
+            if i in keep_idx or not isinstance(m, ToolMessage):
+                out.append(m)
+                continue
+            body = m.content if isinstance(m.content, str) else str(m.content)
+            pruned = _prune_text(body, self.head, self.tail)
+            if pruned == body:
+                out.append(m)
+                continue
+            changed = True
+            out.append(m.model_copy(update={"content": pruned}))
+        if not changed:
+            return None
+        # 整表替换：LangGraph 的 state 不支持原地改某条消息，只能 remove_all 后重放
+        return {"messages": [RemoveMessage(id=REMOVE_ALL_MESSAGES), *out]}
+
+
+CONTINUE_MARK = "[[fw2:continue]]"
+
+class ContinueOnTruncation(AgentMiddleware):
+    """输出被输出上限截断时，让模型自己接着说下去（自动化续写）。
+
+    为什么需要它：`finish_reason == "length"` 不是错误，请求是成功返回的，只是
+    回答写到一半被 `max_tokens` 掐了。我们原来把它当正常结束——用户看到的就是
+    "话说一半没了"，还会以为模型就这水平。主流（ZCode 的
+    `output-token-continuation`）的做法是追一条"继续"，最多 N 次。
+
+    实现细节：`after_model` 返回 `{"jump_to": "model"}` 把控制流打回模型节点，
+    这条边只在 `@hook_config(can_jump_to=["model"])` 声明过时才存在（已核
+    `langchain.agents.factory` 的 `_add_middleware_edge` / `_resolve_jump`）。
+    续写的指令作为一条带标记的用户消息进状态，界面上不会多出气泡——前端消息
+    由事件日志派生，这条合成消息不写日志。
+
+    带 tool_calls 的截断一律不续写：参数 JSON 断了再"接着说"，模型会开始复述
+    半个 JSON，把状态搞得更乱；那种情况应该报错让用户提高上限。
+    """
+
+    def __init__(self, *, max_continues: int = 2) -> None:
+        super().__init__()
+        self.max_continues = max(0, int(max_continues))
+
+    def _instruction(self) -> str:
+        return (
+            f"{CONTINUE_MARK} 上一条回答被输出长度上限截断了。"
+            "请**从被截断处直接接着写**，不要重复已经写过的内容，不要重新开头，"
+            "也不要解释这件事。如果内容确实已经写完，只回复「（已结束）」。"
+        )
+
+    @hook_config(can_jump_to=["model"])
+    def after_model(self, state, runtime):  # noqa: ARG002 - 框架签名
+        if self.max_continues <= 0:
+            return None
+        msgs = state.get("messages") or []
+        if not msgs:
+            return None
+        if not provider_errors.is_truncated(msgs[-1]):
+            return None
+        # 已经续过几次：数状态里的续写标记，不另存计数器，避免与 checkpointer 不同步
+        used = sum(
+            1 for m in msgs
+            if isinstance(m, HumanMessage) and CONTINUE_MARK in str(m.content)
+        )
+        # 续写次数已用尽：停手。此时"还没写完"这件事由 stream_events 记录的
+        # finish_reason 反映给接口层（节点跑在线程池里，置不了调用方可见的标记）。
+        if used >= self.max_continues:
+            return None
+        return {"messages": [HumanMessage(content=self._instruction())], "jump_to": "model"}
+
+
+def _build_middleware(cfg: dict):
+    """上下文压缩：分层执行，先裁工具结果、压力还在才摘要。
+
+    三种方式（都是框架或本仓自带的实现，不手写摘要逻辑）：
+    - summary：先 PruneToolResults 裁旧工具结果，再 SummarizationMiddleware
+      把较早的消息压成结构化摘要（目标 / 结论 / 文件 / 待办），保留最近 N 条。
+    - clear：只裁不摘要。裁的是**状态**，所以上下文真的会变小。
     - off：只计量、只落盘，不压缩（长会话最终会撞模型窗口，由用户自己承担）。
+
+    「先裁后摘要」是本轮修正的重点（2026-12-01）：之前 summary 与 clear 是
+    elif 二选一，选了摘要就完全不裁旧工具结果，摘要器要一次性吞掉十几个大
+    输出，既贵又容易压歪；而 clear 用的框架中间件只改请求不改状态，等于每步
+    白裁一遍。现在按 dsh 的分层语义：prune 在 pruneAt 触发，summary 在
+    compactAt 触发，后者看得到前者腾出来的空间。
 
     触发点统一用 tokens 而不是 fraction：fraction 依赖模型自报的窗口大小，
     和我们设置页里的预算可能不是一个数，会出现"显示 60% 却已经压缩"的怪现象。
     """
     strategy = cfg["ctx.strategy"]
-    trigger = max(2000, int(cfg["ctx.budget"] * cfg["ctx.compactAt"]))
+    budget = int(cfg["ctx.budget"])
+    compact_at = max(2000, int(budget * cfg["ctx.compactAt"]))
+    prune_at = max(1000, int(budget * cfg["ctx.pruneAt"]))
     middleware: list = []
+
+    # 前置阶段：裁旧工具结果。clear 模式下它就是主力，触发点跟着 compactAt 走。
+    if strategy != "off" and cfg["ctx.prune"]:
+        middleware.append(
+            PruneToolResults(
+                trigger=prune_at if strategy == "summary" else compact_at,
+                keep=int(cfg["ctx.keepToolResults"]),
+            )
+        )
 
     if strategy == "summary":
         kwargs: dict = {
-            "trigger": ("tokens", trigger),
+            "trigger": ("tokens", compact_at),
             "keep": ("messages", int(cfg["ctx.keepMessages"])),
             "trim_tokens_to_summarize": int(cfg["ctx.trimToSummarize"]),
         }
@@ -108,17 +237,10 @@ def _build_middleware(cfg: dict):
         if custom and "{messages}" in custom:
             kwargs["summary_prompt"] = custom
         middleware.append(SummarizationMiddleware(model=_build_model(cfg), **kwargs))
-    elif strategy == "clear":
-        middleware.append(
-            ContextEditingMiddleware(
-                edits=[
-                    ClearToolUsesEdit(
-                        trigger=trigger,
-                        keep=int(cfg["ctx.keepToolResults"]),
-                    )
-                ]
-            )
-        )
+
+    # 截断续写：输出被 max_tokens 掐断时自动补一轮"继续"，最多 N 次（0 = 关闭）。
+    # 放在压缩之后：续写会让消息变多，下一轮 before_model 的裁剪/摘要照常生效。
+    middleware.append(ContinueOnTruncation(max_continues=int(cfg["ctx.continueMax"])))
 
     # 动态系统提示：基础提示 + 个性化追加 + 三层记忆。记忆按轮拼装（见
     # memory.compose），存在 ContextVar 里，工具调用多步时不会重复读盘。
@@ -141,6 +263,15 @@ def _build_middleware(cfg: dict):
         who = providers.prompt_section()
         if who:
             parts.append(who)
+        # 运行环境（时间 / 工作目录 / git）：一轮算一次，存在 ContextVar 里。
+        # 每步重算会让系统提示持续变化，前缀缓存全部失效。
+        env_block = env_context.current_block()
+        if env_block:
+            parts.append(env_block)
+        # 约定文件（AGENTS.md 链）：跟着目录走，换台机器 clone 就带着
+        conv = instructions.prompt_section(paths.current_cwd())
+        if conv:
+            parts.append(conv)
         # 计划模式提示：守卫负责硬拦截，这里负责让模型知道自己处于什么状态
         if plan.is_active(permissions.current_session()):
             parts.append(
@@ -289,8 +420,11 @@ def rebuild_thread_from_events(session_id: str) -> None:
     - 连续的 tool part → 一组 AIMessage(tool_calls) + ToolMessage*，
       必须配对完整，否则模型 API 会因孤立 tool_call 报错
     - reasoning / data-* part 只给前端看，不进模型上下文
+    - 有压缩记录时，从 keepFrom 开始取，前面换成一条摘要（见 app/compact.py）
     """
     from langchain_core.messages import ToolMessage
+
+    from .compact import PREAMBLE
 
     def tool_group(parts: list[dict]) -> list:
         calls, outs = [], []
@@ -314,7 +448,17 @@ def rebuild_thread_from_events(session_id: str) -> None:
         return [AIMessage(content="", tool_calls=calls), *outs]
 
     lc: list = []
-    for m in events.derive_messages(session_id):
+    derived = events.derive_messages(session_id)
+    # 压缩边界：此前的内容由一条摘要代表。找不到边界消息（比如压缩后又被截断
+    # 编辑过）就退回全量——宁可多花 token，也不能凭空丢掉整段历史。
+    comp = events.compaction(session_id)
+    if comp and comp.get("keepFrom"):
+        idx = next((i for i, m in enumerate(derived) if m.get("id") == comp["keepFrom"]), None)
+        if idx is not None:
+            lc.append(HumanMessage(content=str(PREAMBLE) + str(comp.get("summary") or "")))
+            derived = derived[idx:]
+
+    for m in derived:
         parts = m.get("parts") or []
         if m["role"] == "user":
             text = "\n".join(
@@ -437,6 +581,23 @@ def to_langchain_messages(ui_messages: list[dict], *, workspace: str | None = No
     return out
 
 
+# 最近一次模型调用的 finish_reason（截断 = "length"/"max_tokens"）。
+#
+# 为什么在这里记而不是在中间件里记：LangGraph 把节点丢进 ThreadPoolExecutor，
+# 而且每次调用可能换线程（实测 ThreadPoolExecutor-1_1 → -1_7），所以
+# threading.local 与 ContextVar 都传不出节点。这个生成器在调用方线程里被消费，
+# 由它记录"最后一次收尾是什么原因"，SSE 那头就能在同一线程读到。
+_LAST_FINISH: list[str] = [""]
+
+
+def last_finish_reason() -> str:
+    return _LAST_FINISH[0] if _LAST_FINISH else ""
+
+
+def reset_finish_reason() -> None:
+    _LAST_FINISH[0] = ""
+
+
 def stream_events(agent, ui_messages: list[dict], session_id: str,
                   workspace: str | None = None, image_as_text: dict[str, str] | None = None):
     """同步事件流生成器：把 LangGraph 的 stream 事件吐给上层翻译协议。
@@ -456,4 +617,9 @@ def stream_events(agent, ui_messages: list[dict], session_id: str,
     # stream_mode="messages" 产出 (chunk, meta) 二元组：
     #   chunk 是 AIMessageChunk / ToolMessage，meta 带 langgraph_node。
     # 协议翻译器靠这三类信号区分「工具调用 / 工具结果 / 文本增量」。
-    yield from agent.stream(inputs, config=config, stream_mode="messages")
+    for item in agent.stream(inputs, config=config, stream_mode="messages"):
+        chunk = item[0] if isinstance(item, tuple) else item
+        reason = provider_errors.finish_reason(chunk)
+        if reason:
+            _LAST_FINISH[0] = reason
+        yield item

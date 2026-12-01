@@ -132,6 +132,18 @@ export default function SettingsPage({
   const [showPreview, setShowPreview] = useState(false);
   const [ctxInfo, setCtxInfo] = useState<ContextInfo | null>(null);
   const [testing, setTesting] = useState(false);
+  /** 手动压缩进行中：按钮禁用，避免连点发两次模型调用 */
+  const [compacting, setCompacting] = useState(false);
+
+  /** 单独抽出来：压缩成功后要就地刷新，而不是等下一次依赖变化 */
+  const loadCtx = useCallback(async (id: string) => {
+    try {
+      const d = await fetch(API_URL.context(id), { cache: "no-store" }).then((r) => r.json());
+      setCtxInfo(d as ContextInfo);
+    } catch {
+      setCtxInfo(null);
+    }
+  }, []);
 
   // MCP 服务器状态：连上几个、发现多少工具、为什么起不来
   const [mcpState, setMcpState] = useState<McpState | null>(null);
@@ -268,11 +280,8 @@ export default function SettingsPage({
 
   useEffect(() => {
     if (!open || section !== "context" || !sid) return;
-    fetch(API_URL.context(sid), { cache: "no-store" })
-      .then((r) => r.json())
-      .then((d) => setCtxInfo(d as ContextInfo))
-      .catch(() => setCtxInfo(null));
-  }, [open, section, sid, params["ctx.budget"], params["ctx.compactAt"]]);
+    void loadCtx(sid);
+  }, [open, section, sid, params["ctx.budget"], params["ctx.compactAt"], loadCtx]);
 
   // 切换层/切换分组或会话后，编辑框换成那一层的内容
   useEffect(() => {
@@ -692,18 +701,91 @@ export default function SettingsPage({
                   <>
                     <div className="ctx-line">
                       <span className="ctx-track"><span className="ctx-fill" style={{ width: `${Math.min(100, Math.round((ctxInfo?.ratio ?? 0) * 100))}%` }} /></span>
-                      <span className="ctx-num">{ctxInfo?.tokens ?? 0} / {ctxInfo?.budget ?? 0}</span>
+                      <span className="ctx-num">会话 {ctxInfo?.tokens ?? 0} / {ctxInfo?.budget ?? 0}</span>
                       <span className="ctx-turn">{(ctxInfo?.messages ?? 0)} 条消息</span>
+                      {ctxInfo?.compacted && ctxInfo?.rawTokens ? (
+                        <span className="ctx-mem">压缩前 {ctxInfo.rawTokens}</span>
+                      ) : null}
                     </div>
+                    {/* 占用明细：只给总数时用户不知道该压哪一块。
+                        数字都是估算（CJK 按 1 token/字），用于横向比较已经够。 */}
+                    {ctxInfo?.breakdown && (
+                      <div className="ctx-breakdown">
+                        {[
+                          ["工具结果", ctxInfo.breakdown.tools],
+                          ["对话文本", ctxInfo.breakdown.text],
+                          ["系统提示", ctxInfo.breakdown.system],
+                          ["记忆", ctxInfo.breakdown.memory],
+                          ["约定文件", ctxInfo.breakdown.instructions],
+                        ]
+                          .filter(([, v]) => Number(v) > 0)
+                          .sort((a, b) => Number(b[1]) - Number(a[1]))
+                          .map(([label, v]) => (
+                            <div className="ctx-bd-item" key={String(label)}>
+                              <span>{label}</span>
+                              <span className="ctx-bd-num">{Number(v).toLocaleString()}</span>
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                    {/* 明细各项相加 = 模型本轮实际输入。两套口径摆在一起，
+                        用户才能理解"为什么占用条只有 28、明细却有一千"：
+                        系统提示与记忆每轮固定带上，压缩动不了它们。 */}
+                    {ctxInfo?.breakdown && (
+                      <div className="ctx-note">
+                        模型本轮实际输入约 {(ctxInfo.totalTokens ?? 0).toLocaleString()} tokens；
+                        压缩只减少「会话」那 {(ctxInfo.tokens ?? 0).toLocaleString()}，
+                        上面几项每轮固定带上。
+                      </div>
+                    )}
                     <Row label="压缩触发点" desc="达到这个 token 数就按选定方式处理">
                       <span className="zc-muted">{(ctxInfo?.triggerTokens ?? 0).toLocaleString()} tokens</span>
+                    </Row>
+                    <Row label="先裁旧工具结果" desc="分层压缩的前置阶段：到比例先裁历史里的工具输出，不调模型">
+                      <span className="zc-muted">
+                        {ctxInfo?.prune
+                          ? `开 · ${(ctxInfo?.pruneTokens ?? 0).toLocaleString()} tokens`
+                          : "关"}
+                      </span>
                     </Row>
                     <Row label="记忆占用" desc="三层记忆本轮注入的量，计入同一个预算">
                       <span className="zc-muted">{ctxInfo?.memTokens ?? 0} tokens</span>
                     </Row>
-                    <Row label="当前方式" desc="summary = 摘要压缩；clear = 清理旧工具结果；off = 不压缩">
+                    <Row label="当前方式" desc="summary = 先裁工具结果再摘要；clear = 只裁不摘要；off = 不压缩">
                       <span className="zc-muted">{ctxInfo?.strategy ?? String(params["ctx.strategy"] ?? "summary")}</span>
                     </Row>
+                    <Row label="手动压缩" desc="立刻把较早的对话压成一条摘要；原文不删，只是模型不再看到">
+                      <button
+                        type="button"
+                        className="zc-btn"
+                        disabled={!sid || compacting}
+                        onClick={async () => {
+                          if (!sid || compacting) return;
+                          setCompacting(true);
+                          try {
+                            const r = await fetch(API_URL.compact(sid), { method: "POST" });
+                            const d = await r.json().catch(() => ({}));
+                            if (!r.ok) throw new Error(d.detail || "压缩失败");
+                            onToast(`已压缩 ${d.items ?? 0} 条，省下 ${d.saved ?? 0} tokens`);
+                            await loadCtx(sid);
+                          } catch (e) {
+                            onToast(e instanceof Error ? e.message : "压缩失败");
+                          } finally {
+                            setCompacting(false);
+                          }
+                        }}
+                      >
+                        {compacting ? "压缩中…" : "立即压缩"}
+                      </button>
+                    </Row>
+                    {ctxInfo?.compaction?.count ? (
+                      <Row label="压缩记录" desc="压过几次、最近一次压掉多少">
+                        <span className="zc-muted">
+                          {ctxInfo.compaction.count} 次 · 上次 {ctxInfo.compaction.last?.items ?? 0} 条 / 省{" "}
+                          {ctxInfo.compaction.last?.saved ?? 0} tokens
+                        </span>
+                      </Row>
+                    ) : null}
                   </>
                 )}
               </Card>

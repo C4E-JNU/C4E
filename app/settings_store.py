@@ -45,10 +45,18 @@ DEFAULTS: dict[str, Any] = {
     "ctx.budget": 64000,
     "ctx.strategy": "summary",  # summary | clear | off
     "ctx.compactAt": 0.8,       # 占用预算的比例，达到即触发
+    # 分层压缩的前置阶段（2026-12-01）：先裁旧工具结果，压力还在才摘要。
+    # 比例比 compactAt 低，才能"先裁后摘"而不是同时发生。
+    "ctx.prune": True,
+    "ctx.pruneAt": 0.6,
     "ctx.keepMessages": 20,     # 摘要压缩后保留的最近消息条数
     "ctx.keepToolResults": 3,   # 清理旧工具结果时保留的最近条数
     "ctx.trimToSummarize": 4000,  # 送进摘要器的原文上限（tokens）
     "ctx.summaryPrompt": "",    # 留空 = 用框架默认提示词
+
+    # 兜底：输出被截断 / 撞模型窗口（2026-12-01）
+    "ctx.continueMax": 2,       # 被 max_tokens 截断后自动续写次数，0 = 关闭
+    "ctx.overflowRetry": True,  # 撞窗口时先压一次再重试，而不是直接把报错丢给用户
 
     # 大结果落盘
     "ctx.spill": True,
@@ -154,10 +162,10 @@ SCHEMA: list[dict[str, Any]] = [
     {
         "key": "ctx.strategy", "group": "context", "kind": "enum",
         "label": "压缩方式",
-        "desc": "三种都由框架提供，不是自写逻辑。",
+        "desc": "summary = 先裁旧工具结果、压力还在再摘要；clear = 只裁不摘要；off = 都不做。",
         "options": [
-            ["summary", "摘要压缩"],
-            ["clear", "清理旧工具结果"],
+            ["summary", "先裁后摘要"],
+            ["clear", "只裁工具结果"],
             ["off", "不做压缩"],
         ],
     },
@@ -174,7 +182,18 @@ SCHEMA: list[dict[str, Any]] = [
     {
         "key": "ctx.keepToolResults", "group": "context", "kind": "int",
         "label": "保留最近工具结果", "min": 1, "max": 20, "step": 1, "unit": "条",
-        "desc": "只对「清理旧工具结果」有效：旧结果替换成占位符，对话文本不动。",
+        "desc": "压缩前置阶段不动最近这几条：正在推进的步骤通常要用到刚拿到的输出。",
+    },
+    {
+        "key": "ctx.prune", "group": "context", "kind": "bool",
+        "label": "先裁旧工具结果再摘要",
+        "desc": "分层压缩：占用到下面的比例就先裁历史里的大工具输出（不调模型），"
+                "压力没解除才摘要。关掉就变成一步到位的摘要。",
+    },
+    {
+        "key": "ctx.pruneAt", "group": "context", "kind": "float",
+        "label": "裁剪触发占用比", "min": 0.3, "max": 0.9, "step": 0.05,
+        "desc": "要低于「触发压缩的占用比」，否则两个阶段会同时发生，失去分层意义。",
     },
     {
         "key": "ctx.trimToSummarize", "group": "context", "kind": "int",
@@ -185,6 +204,16 @@ SCHEMA: list[dict[str, Any]] = [
         "key": "ctx.summaryPrompt", "group": "context", "kind": "text",
         "label": "自定义摘要提示词", "advanced": True,
         "desc": "留空用框架默认（要求输出 SESSION INTENT / SUMMARY / ARTIFACTS / NEXT STEPS）。必须包含 {messages}。",
+    },
+    {
+        "key": "ctx.continueMax", "group": "context", "kind": "int",
+        "label": "截断自动续写", "min": 0, "max": 5, "step": 1, "unit": "次",
+        "desc": "回答被输出上限掐断时，自动让模型接着说；0 = 不续写，直接把半截结果给用户。",
+    },
+    {
+        "key": "ctx.overflowRetry", "group": "context", "kind": "bool",
+        "label": "撞窗口时自动救场",
+        "desc": "请求因上下文超限失败时，先压一次再重试，而不是把 provider 的原始报错直接丢给用户。",
     },
     {
         "key": "ctx.spill", "group": "context", "kind": "bool",

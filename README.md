@@ -151,7 +151,10 @@ app/
   paths.py         分组目录、会话级 cwd（ContextVar）
   db.py            分组 / 会话 / 设置 / 自动化 + 事件表 + 运行中登记
   events.py        会话事件日志（唯一真相）+ 消息派生 + 产物汇总 + 老数据迁移
-  context.py       token 估算、大结果落盘（.spill）、预算
+  context.py       token 估算、大结果落盘（.spill）、预算、占用明细 breakdown
+  compact.py       上下文压缩核心：分层裁剪（先裁旧工具结果）+ 摘要 + 压缩记录进事件日志
+  env_context.py   运行时上下文：本地时间/时区、距上条消息间隔、工作目录、git 概况
+  instructions.py  AGENTS.md 链式发现（项目级 + 用户级，向上到根，按字节预算装箱）
   snapshot.py      轮次前后目录指纹，算"这一轮改了什么"
   present.py       工具声明产出物（ContextVar，不污染上下文）
   auth.py          本地账户：PBKDF2 口令 + 随机令牌（只存摘要）+ 注册/登录/改资料
@@ -213,6 +216,8 @@ tests/
   test_v9_freedom.py 账户口令/令牌/越权、工具开关过滤、自定义工具建模与校验、技能增删改名、工作流校验与占位符串联
   test_graph.py      图谱：导入计数、名字抽取、同名聚合、属性裁剪、方向查询、只读防护（SQL 白名单 + mode=ro）
   test_providers.py  供应商：默认清单、密钥掩码不外泄、三态保存（空/掩码/移除）、模型增删、单选生效、非法输入拦截
+  test_compact.py    上下文：手动压缩边界与日志保留、分层裁剪、运行时上下文（时间/git）、AGENTS.md 装箱、占用明细求和、截断续写与溢出识别
+  conftest.py        测试隔离：sqlite 与 workspace 指向临时目录（否则跑测试会往你自己的库里塞 [test] 会话）
   fixtures/          mcp_demo_server.py：MCP 端到端与演示用的示例服务器
 Dockerfile / docker-compose.yml
 workspace/          默认工作区（分组目录建在它下面）
@@ -393,10 +398,65 @@ workspace/          默认工作区（分组目录建在它下面）
     本质就是暖纸底，只换按钮色不叫护眼。主题应用统一走 `applyTheme()`，
     此前 `data-theme` 在 Workspace 与 SettingsPage 里各写两遍，加个维度就得改四处。
 
+27. **上下文管理是"分层淘汰 + 摘要"，不是二选一**（`app/compact.py` + `app/agent.py` 的
+    `_prune_stage`，2026-12-01 对照 dsh `packages/compaction/*` 与 ZCode `compact-microcompact` 重做）：
+    原来 `summary` 与 `clear` 是 `elif` 互斥——选了摘要就永远不裁旧工具结果，一次长任务攒下
+    十几个大输出，摘要器要一口气吞下去（贵、且摘要质量掉）。现在是叠加的两级：到
+    `ctx.budget × ctx.pruneAt` 先裁历史里超预算的工具结果（头 + `middle pruned` + 尾，完全不调
+    模型），压力还在再走摘要。**关键实现细节**：框架的 `ContextEditingMiddleware` 只在请求上
+    deepcopy 裁剪、不写回 state，而 `SummarizationMiddleware` 数的是 state 里的消息——简单串联
+    两个中间件时，裁剪对摘要判断毫无影响。所以裁剪必须自己写成 `before_model` 并 `RemoveMessage`
+    回写状态；钩子按注册顺序串成独立节点（已核 `langchain.agents.factory` 源码），先裁后摘要的
+    次序由注册顺序保证。开关 `ctx.prune` 关掉就退回"一步到位的摘要"，行为与旧版一致。
+
+28. **压缩是显式动作，且留下可查的记录**（`POST /api/sessions/{id}/compact`）：
+    dsh / Claude Code / ZCode 的 `/compact` 是 CLI 形态，我们是 Web GUI，直接抄斜杠命令别扭——
+    GUI 的等价物是页脚上下文气泡里的「立即压缩」（设置页「上下文与压缩」也有入口）。压缩
+    产出 `compaction` 事件进日志，界面能报「压掉 N 条、省 X tokens」。**被压掉的原文不删**：
+    事件日志仍是唯一真相，`compact.effective()` 只是在投影里把边界之前替换成摘要，所以
+    `tokens`（压缩后）与 `rawTokens`（全量）并列显示，用户能看出省了多少，也能回放原文。
+    并发保护：同一会话在跑或已在压缩中一律 409，不排队、不重复发模型调用。
+
+29. **模型需要知道"现在几点、在哪个目录"**（`app/env_context.py` / `app/instructions.py`，
+    2026-12-01 对照 dsh `time-context` / `agent-instructions` 与 ZCode `ContextSource`）：
+    这两条是此前最明显的空白——系统提示里没有任何时间，问"今天几号""最近三个月"只能靠训练
+    数据猜；`cwd` 只传给工具、不进提示，模型得先 `ls`/`find` 探路白绕两三步。现在每轮注入
+    运行时上下文：本地时间 + 时区 + 星期、距上条消息的间隔、当前分组与工作目录、git 分支与
+    未提交改动概况。刷新有最小间隔，避免每步都变导致 provider 侧前缀缓存全部失效。
+    `AGENTS.md` 按主流做法**向上链式发现**（项目级 + 用户级，从工作目录走到根，嵌套文件也收），
+    按字节预算装箱：**先保证最具体的那份、宽泛的放不下就整个跳过**（与 dsh 的"先丢宽泛、
+    截断最具体"同一策略）。文件指纹用 mtime+size，改完下一轮自动生效，不用重启。
+
+30. **占用要按类别分开看**（`app/context.py` 的 `breakdown`）：只给一个总数，用户看到 60%
+    也不知道该压哪儿——工具输出堆的和历史对话太长，处理方式完全不同。明细分系统提示 / 约定
+    文件 / 记忆 / 对话文本 / 工具结果五类，`breakdown_total()` 求和即"模型本轮实际输入"。
+    这里刻意保留两个口径并都在界面上写明：`tokens` 是**会话消息**（压缩能动的部分，框架
+    中间件数的就是它），`totalTokens` 是**模型实际输入**（会话 + 系统提示 + 约定 + 记忆）。
+    一开始两处各算一遍，同一张卡片里出现"占用条 28、明细一千"的自相矛盾读数，现在统一由
+    `breakdown_total()` 出口，并有测试钉住 `total == 各项之和`。
+
+31. **两类"可恢复故障"必须接住，不能让用户看见原始报错**（`app/provider_errors.py`，
+    2026-12-01 对照 ZCode `output-token-continuation` / `reactive-compact`）：
+    - **输出被截断**（`finish_reason == "length"`）：这不是错误，请求成功返回、只是被
+      `max_tokens` 掐了。我们原来当正常结束，用户看到的是"话说一半没了"。现在
+      `ContinueOnTruncation` 走 `after_model` + `@hook_config(can_jump_to=["model"])`
+      把控制流打回模型节点，追一条带标记的"接着写"指令，最多 N 次（`ctx.continueMax`，
+      0 关闭）。带 `tool_calls` 的截断不续写——参数 JSON 断了再"接着说"，模型会复述半个
+      JSON，把状态搞得更乱。
+    - **上下文超窗口**：各家报错文案完全不同（`context_length_exceeded` /
+      `maximum context length` / `prompt is too long` / vLLM 又一套），特征串集中维护；
+      命中后先 `compact.summarize_now()` 压一次再重试一次，压完还超就如实报原因
+      （"单条消息本身超窗口，再试没意义"）。`ctx.overflowRetry` 可关。
+    - **一个必须记住的坑**：LangGraph 把节点丢进 `ThreadPoolExecutor`，而且每次调用可能
+      换线程（实测 `ThreadPoolExecutor-1_1` → `-1_7`）。所以节点里用 `ContextVar` 或
+      `threading.local` 置的标记**都传不到调用方**——第一版标记置了，SSE 的 `finally`
+      读到的还是 `False`，提示静默丢失。现在由 `stream_events`（在调用方线程里被消费）
+      记录最后一次 `finish_reason`，"续写用尽仍是截断"的提示才真的能发出去。
+
 ## 当前能力边界
 
 已落地：21 个工具 + 意图化工具卡（含 todo_write 任务清单、files_glob、read_image 图片 OCR、后台任务三件套 job_list/output/kill、shell_run 后台参数）、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
-产物双源、三层记忆与全参数上下文配置、权限三档 + 审批 + 审计、命令执行与拒绝列表、
+产物双源、三层记忆与全参数上下文配置、**上下文七项（手动压缩、分层裁剪前置、时间+目录+git 运行时注入、AGENTS.md 链式加载、占用明细 breakdown、截断自动续写、撞窗口自动救场）**、权限三档 + 审批 + 审计、命令执行与拒绝列表、
 联网搜索（带来源）与安全抓取、全局搜索、定时任务、MCP 客户端（stdio/HTTP + 审批）、
 子智能体（task 工具 + 实时面板 + 自定义代理清单：提示词/工具白名单与排除/模型/步数/颜色/用户级与分组级作用域）、
 新建任务草稿页（C4E 欢迎页 + 落点分组药丸，发首条消息才落会话）、右缘对话历史标尺、富文本渲染与文件预览、消息复制/编辑/重新生成、消息排队（busy 时提交自动补发）、文件上传（composer 回形针 → @路径引用）、
@@ -418,7 +478,7 @@ Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 125 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 164 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 
@@ -437,3 +497,15 @@ read-before-edit。
 经 `HAS_PHASE→Phase(Fe3O4)` 晶相关联 = 434），并列出实验数 Top 催化剂（`Fe3O4/HA` 13 个实验，
 key `1-s2.0-S030438941100389X-main::C1`），还主动指出"只按名称统计会漏掉 m-CMC-K"这个口径陷阱。
 三个数分别与 `nodes_Catalyst.json` 的 384、Phase 节点的 `catalyst_count=434` 对上。
+
+上下文端到端（2026-12-01，真实模型）：
+
+| 验证项 | 做法 | 实测结果 |
+|---|---|---|
+| 手动压缩 | 造 14 轮带工具调用的会话（28 条消息 / 4536 tokens），POST `/compact` | 压到「摘要 + 4 条」1205 tokens；路径与 pytest 计数留在摘要里；日志侧仍 28 条可回放 |
+| 时间注入 | 问"今天几月几号、星期几、几点" | 答 `2026年12月1日 星期二 14:02`（改之前只能按训练数据猜） |
+| AGENTS.md | 分组目录写一条"末尾附 `【约定已生效】`" | 模型答完自动带上标记；测完立即删除，避免污染后续回答 |
+| 压缩接口 | 连点 / 会话不存在 / 正在跑 | 409 已在压缩中、404 session not found、409 这一轮还在跑 |
+| 占用口径 | 明细 vs 总数 | `breakdown_total()` 求和 = 999（记忆 556 + 系统提示 415 + 对话 19 + 工具 9），与接口 `totalTokens` 一致 |
+| 截断自动续写 | 把 `model.maxTokens` 压到 40，让它"从 1 数到 60" | 状态里三次模型调用：`1–20` → `21–37`（`finish=length` 后自动续写，无重复），续写指令带 `[[fw2:continue]]` 标记且不进事件日志（界面不冒气泡） |
+| 截断提示 | 同上，`ctx.continueMax=1`（续一次就停） | 事件日志写入 `notice{kind:"output-truncated"}`，文案指明"提高单次输出上限"，而不是让用户猜为什么话没说完 |
