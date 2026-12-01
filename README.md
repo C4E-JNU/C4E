@@ -22,16 +22,22 @@ LangGraph create_agent
 ## 一键启动
 
 ```bat
-start.bat        :: Windows
+start.bat            :: Windows：构建前端 + 单端口启动 :8000
+start.bat dev        :: Windows：后端 :8000 热重载 + 前端 :3000 热更新
+start.bat build      :: 只重建前端产物，不启动
 ```
 
 ```bash
-bash start.sh    :: macOS / Linux
+bash start.sh        # macOS / Linux，参数同上：dev / build
 ```
 
 首次启动自动装依赖并构建前端静态产物，然后打开 `http://localhost:8000`。
 界面与 API 由同一个 FastAPI 进程托管（`web/out` 挂到 `/`），没有 3000/8000 两个地址，
 也就没有跨域与"前端连错端口"这一类问题。
+
+**改前端代码后必须重新构建**：生产模式托管的是 `web/out` 里的静态文件，源码改了不会自动生效。
+要么 `start.bat build`（约 20 秒），要么用 `start.bat dev` 走热更新——
+这也是唯一会让人误判成"我的修改没起作用"的地方，脚本启动时会把这句话打出来。
 
 开发模式（热更新）仍然是两个进程：
 
@@ -40,7 +46,24 @@ uv run uvicorn api.main:app --port 8000 --reload
 cd web && npm run dev        # http://localhost:3000
 ```
 
+前端默认把请求打到 `http://localhost:8000`（`web/components/api.ts` 里 `NEXT_PUBLIC_API_URL`
+的默认值），后端 CORS 已放行 `http://localhost:3000`。`build:static` 时则强制改成同源
+`/api/chat`——静态站点不知道自己会被部署到哪个端口，写死地址在容器和桌面端里一定会打错地方。
+
 需要有效的 `DEEPSEEK_API_KEY`（写进 `.env`）。本项目只走真实模型，不提供离线 Mock 降级。
+
+### 为什么要从项目根启动，或者根本不用管
+
+`sqlite_path` / `data_dir` / `workspace` / `static_dir` 四个路径以前是裸相对路径，只在
+"当前目录恰好是项目根"时才对。从别处 `uvicorn api.main:app`，或者 IDE 里用别的 Working
+directory 跑，会出两类很难定位的事故：数据库落到别处（历史会话全空），以及 `web/out`
+找不到（首页 404 但 `/api` 一切正常）。
+
+现在 `app/config.py` 用 `PROJECT_ROOT = Path(__file__).parent.parent` 反推项目根，在
+`model_validator(mode="after")` 里把相对路径统一改写成绝对路径——与启动目录彻底解耦，
+20 多处 `Path(settings.xxx)` 调用点一行都不用动；环境变量里给绝对路径则原样保留
+（容器挂载、自定义数据目录）。主流都是锚定包/项目根（Next 的配置目录、Django 的 `BASE_DIR`），
+不依赖 cwd。
 
 ## 容器化启动（主流部署方式）
 
@@ -76,11 +99,15 @@ npm run dist:win                # 打包安装程序
 
 | 变量 | 说明 | 默认 |
 |---|---|---|
-| `FW2_MODEL` | 模型，`deepseek:deepseek-chat` | DeepSeek |
-| `FW2_DEEPSEEK_API_KEY` | API key（必填） | 空 |
+| `FW2_MODEL` | 模型，`供应商:模型id` | `deepseek:deepseek-flash` |
+| `FW2_DEEPSEEK_API_KEY` | API key（也可在设置页里配） | 空 |
 | `FW2_SQLITE_PATH` | 会话持久化文件 | `data/checkpoints.sqlite` |
-| `FW2_WORKSPACE` | 文件工具工作根 | `.` |
+| `FW2_DATA_DIR` | 数据目录（分组技能/工具/工作流/图谱） | `data` |
+| `FW2_WORKSPACE` | 分组文件夹的父目录 | `workspace` |
+| `FW2_STATIC_DIR` | 前端静态产物 | `web/out` |
 | `TRUTHCROSS_GRAPH` | 图谱导入源目录（供 `scripts/import_graph.py` 用） | 内置的论文数据路径 |
+
+四个路径变量写相对路径时以**项目根**为锚（不是当前目录），见「一键启动」里的说明；给绝对路径则原样使用。
 
 数据层只有一种 SQLite（WAL 模式）：零外部服务、重启不丢会话、50 人规模单库够用。不做多后端切换——那是框架能力，不是产品功能。
 
@@ -94,12 +121,32 @@ python scripts/import_graph.py --check    # 只统计：30 标签 / 30 关系各
 没导库时五个 `graph_*` 工具会明确回"还没导入"，系统提示里也不会注入图谱那一段——
 不会出现"模型以为能查、结果查了个空的"。
 
+## 模型供应商：自定义配置
+
+模型不写死在代码里，也不只支持一家。`data/providers.json` 存供应商与密钥，
+设置页「模型设置」就是它的图形界面（左列表选供应商，右侧填端点/密钥、加模型卡片）。
+
+- **新增供应商**：点「自定义」，填 API 域名（base_url）、密钥、模型 id 即可。
+  走 OpenAI 兼容协议的一律能用（DeepSeek / Kimi / 智谱 / 通义 / 硅基流动 / OpenRouter / Ollama / vLLM…）
+- **测试连接**：不落盘先探活，失败会把上游的状态码与报错原样带回来，不会只说"失败了"
+- **密钥三态**：输入框留空 = 不改动已存密钥；显示 `sk-8••••••9182` = 库里已有；点「移除」才真删。
+  `GET /api/providers` 永远只回掩码，明文不出后端
+- **模型卡片**：一个供应商下可以有多个模型，点一下即切换；「在底部的模型选择器里显示这家」
+  决定它出不出现在对话框底部的快捷切换里
+- **客户端分派**：`client` 字段决定用哪个 LangChain 客户端——`deepseek` 走 `ChatDeepSeek`，
+  `openai` 走 `ChatOpenAI`（`base_url` 指哪打哪）。新增协议只在 `app/providers.py` 加一个分支
+- **缓存失效**：模型缓存指纹里带了 `providers.revision()`，改完供应商立刻生效，不用重启
+
+图谱库存在时，系统提示里还会多一段图谱用法——没导库就不注入，不会出现"模型以为能查、
+结果查了个空"。
+
 ## 目录
 
 ```
 app/
   config.py        pydantic-settings 配置（环境变量 / 初始值）
   settings_store.py 运行时参数中心：schema + 默认值 + 类型校验 + 存 SQLite
+  providers.py     模型供应商：data/providers.json + 密钥掩码 + 客户端分派（deepseek/openai）
   memory.py        三层记忆：全局 / 组内（.c4e/MEMORY.md）/ 会话备注 + 注入块
   paths.py         分组目录、会话级 cwd（ContextVar）
   db.py            分组 / 会话 / 设置 / 自动化 + 事件表 + 运行中登记
@@ -138,6 +185,7 @@ web/
     AuthDialog.tsx     登录 / 注册 / 资料三合一（含本机应急解锁）
     ToolsSection.tsx   工具页：逐项开关、整行可点、分组批量、自定义命令行工具表单
     SkillsSection.tsx  技能页：新建 / 编辑 / 删除 SKILL.md
+    ProvidersSection.tsx 模型供应商页：左列表 + 右面板（端点/密钥/模型卡片/测试连接）
     WorkflowsSection.tsx 工作流页：步骤编辑 + 同步运行 + 每步产出（markdown 渲染/复制）
     clipboard.ts       复制到剪贴板（非安全上下文降级到 execCommand）
     Permissions.tsx    权限选择器 + 审批卡（允许一次 / 本会话总是允许 / 拒绝）
@@ -164,6 +212,7 @@ tests/
   test_multimodal.py 图片输入：magic bytes 嗅探、落盘引用、adapter、非视觉降级、事件派生
   test_v9_freedom.py 账户口令/令牌/越权、工具开关过滤、自定义工具建模与校验、技能增删改名、工作流校验与占位符串联
   test_graph.py      图谱：导入计数、名字抽取、同名聚合、属性裁剪、方向查询、只读防护（SQL 白名单 + mode=ro）
+  test_providers.py  供应商：默认清单、密钥掩码不外泄、三态保存（空/掩码/移除）、模型增删、单选生效、非法输入拦截
   fixtures/          mcp_demo_server.py：MCP 端到端与演示用的示例服务器
 Dockerfile / docker-compose.yml
 workspace/          默认工作区（分组目录建在它下面）

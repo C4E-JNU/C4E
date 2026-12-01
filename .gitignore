@@ -20,6 +20,8 @@ desktop/build/
 
 # 工具测试临时文件
 workspace/_tool_test*.txt
+# 分组目录里的运行时产物（组内记忆 .c4e/MEMORY.md、工具落盘的文件）
+workspace/**/.c4e/
 
 # 本地调试日志与临时脚本
 .tmp-api.log

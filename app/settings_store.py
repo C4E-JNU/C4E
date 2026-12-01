@@ -280,16 +280,12 @@ SCHEMA: list[dict[str, Any]] = [
     },
     # 模型
     {
-        "key": "model.name", "group": "model", "kind": "enum",
+        # 这里不再写死型号白名单：可选模型由「供应商」页维护（app/providers.py），
+        # 由 describe() 动态填 options。否则用户加了自己的模型，会被 enum 校验
+        # 默默退回默认值——看起来"保存成功"，实际内核还在跑旧模型。
+        "key": "model.name", "group": "model", "kind": "text",
         "label": "对话模型",
-        # 只列供应商 /v1/models 里真实存在的两项（2026-12 核对）：
-        # deepseek-flash 支持图片输入，v4-pro 只吃文本。旧型号一旦被供应商下线，
-        # 枚举白名单会让存量值自动退回默认，而不是每轮都 400。
-        "options": [
-            ["deepseek-flash", "DeepSeek-V4.1-Flash（多模态）"],
-            ["deepseek-v4-pro", "DeepSeek-V4-Pro（纯文本）"],
-        ],
-        "desc": "改完下一轮生效；正在生成的这一轮不受影响。",
+        "desc": "在「模型设置 → 供应商」里切换供应商与模型；这里显示当前生效的型号。",
     },
     {
         "key": "model.temperature", "group": "model", "kind": "float",
@@ -376,6 +372,11 @@ def values() -> dict[str, Any]:
     # 旧版前端把「启用记忆」存成 memory: true，迁移到 mem.global
     if "memory" in raw and "mem.global" not in raw:
         out["mem.global"] = _coerce(_BY_KEY["mem.global"], raw["memory"])
+    # 模型名以供应商配置为准：用户删了某个模型后，存量值自动落到该供应商第一个
+    # 模型，而不是每轮请求都 400（与旧 enum 白名单"退回默认"的语义一致）
+    from . import providers
+
+    out["model.name"] = providers.resolve_model(str(out.get("model.name") or ""))
     return out
 
 
@@ -397,4 +398,19 @@ def fingerprint() -> str:
 
 
 def describe() -> dict[str, Any]:
-    return {"schema": SCHEMA, "values": values()}
+    """schema + 当前值。model.name 的 options 由供应商配置动态生成。
+
+    这里是唯一需要动态化的字段：其他参数是固定的滑杆/开关，只有"可选模型"
+    会随用户加的供应商变化。动态放在 describe 而不是改模块级 SCHEMA，
+    是为了让 SCHEMA 保持"一张静态表"（避免每次请求都重建整份 schema）。
+    """
+    from . import providers
+
+    cur = values()
+    schema: list[dict[str, Any]] = []
+    for item in SCHEMA:
+        if item["key"] == "model.name":
+            options = [[i["model"], f"{i['label']} · {i['provider_name']}"] for i in providers.picker_items()]
+            item = {**item, "kind": "enum", "options": options or [[cur["model.name"], cur["model.name"]]]}
+        schema.append(item)
+    return {"schema": schema, "values": cur}

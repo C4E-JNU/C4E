@@ -2706,7 +2706,16 @@ button { cursor: pointer; color: inherit; border: none; background: transparent;
   outline: none;
 }
 .param-input:focus { border-color: var(--color-input-border-focused); }
-.param-unit { font-size: 10.5px; color: var(--color-foreground-subtlest); }
+/* 单位预留固定槽位（2026-12-01 修复）：
+   只有「单次输出上限」有单位 tokens，其余行没有。之前在 JSX 里按需渲染 unit，
+   有单位那行就比其他行宽 40px，右侧对齐后滑块与数字框整体左移，
+   三行看起来错开一格。这里统一留出空槽，让每行宽度恒定。 */
+.param-unit {
+  width: 40px;
+  font-size: 10.5px;
+  color: var(--color-foreground-subtlest);
+  white-space: nowrap;
+}
 .param-text {
   width: 460px;
   max-width: 46vw;
@@ -3802,3 +3811,234 @@ body.fw-resizing, body.fw-resizing * { user-select: none !important; }
 }
 /* "黑白"那个点的色值在中性主题里要靠前景色，否则深色模式下看不见 */
 :root[data-theme="dark"] .accent-dot[aria-label="黑白"] i { background: #e5e5e5; }
+
+/* ============================================================
+   设置 · 模型设置 · 供应商（2026-12-01 用户特化）
+   形态照主流桌面客户端：左列表、右配置、下方模型卡片。
+   列表宽度写死 200px 而不是用 flex 自适应——供应商名字长度差很多
+   （DeepSeek / 阿里云百炼 / 月之暗面 Kimi），自适应会让右侧表单来回抖。
+   ============================================================ */
+.pv-wrap {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.pv-list {
+  display: flex; flex-direction: column; gap: 2px;
+  padding: 5px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+.pv-item {
+  display: flex; align-items: center; gap: 7px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: none;
+  font-size: 12.5px;
+  color: var(--color-foreground-subtle);
+  text-align: left;
+  cursor: pointer;
+}
+.pv-item:hover { background: var(--color-hover); color: var(--color-foreground); }
+.pv-item.on {
+  background: var(--color-card);
+  border-color: var(--color-card-border);
+  color: var(--color-foreground);
+  font-weight: 500;
+}
+.pv-dot {
+  width: 7px; height: 7px; flex: none;
+  border-radius: 50%;
+  background: var(--color-foreground-subtlest);
+  opacity: .45;
+}
+/* 有密钥才点亮：一眼能看出哪家还缺配置 */
+.pv-dot[data-ready="true"] { background: var(--color-success); opacity: 1; }
+.pv-item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pv-item em {
+  margin-left: auto; flex: none;
+  font-style: normal; font-size: 10px;
+  color: var(--color-primary);
+}
+.pv-tip {
+  margin: 6px 4px 2px;
+  font-size: 10.5px; line-height: 1.5;
+  color: var(--color-foreground-subtlest);
+}
+.pv-tip code { font-family: var(--font-mono); font-size: 10px; }
+
+.pv-panel { min-width: 0; }
+.pv-head { display: flex; align-items: center; gap: 8px; }
+.pv-head b { font-size: 14px; }
+.pv-desc {
+  margin: 4px 0 12px;
+  font-size: 12px; line-height: 1.6;
+  color: var(--color-foreground-subtle);
+}
+.pv-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 10px;
+}
+.pv-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.pv-field > span {
+  display: flex; align-items: baseline; gap: 6px;
+  font-size: 12px; color: var(--color-foreground-subtle);
+}
+.pv-field small { font-size: 10.5px; color: var(--color-foreground-subtlest); }
+.pv-field input,
+.pv-new input {
+  width: 100%; height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-background);
+  font-size: 12.5px;
+  font-family: var(--font-mono);
+  color: var(--color-foreground);
+}
+.pv-field input:focus,
+.pv-new input:focus {
+  outline: none;
+  border-color: var(--color-input-border-focused);
+}
+.pv-actions {
+  display: flex; align-items: center; gap: 8px;
+  margin-top: 10px;
+}
+.pv-test {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-top: 8px; padding: 7px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  font-size: 11.5px;
+  color: var(--color-foreground-subtle);
+  word-break: break-all;
+}
+.pv-test.ok { border-color: color-mix(in oklab, var(--color-success) 45%, transparent); }
+.pv-test.bad { border-color: color-mix(in oklab, var(--color-destructive) 45%, transparent); }
+
+.pv-sub {
+  margin: 16px 0 8px;
+  font-size: 12px; font-weight: 600;
+  color: var(--color-foreground);
+}
+.pv-models { display: flex; flex-wrap: wrap; gap: 8px; }
+.pv-card {
+  position: relative;
+  display: flex; align-items: stretch;
+  min-width: 190px; max-width: 260px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-card);
+}
+.pv-card:hover { border-color: var(--color-card-border); }
+.pv-card.on {
+  border-color: var(--color-primary);
+  background: color-mix(in oklab, var(--color-primary) 7%, var(--color-card));
+}
+.pv-card-main {
+  display: flex; flex-direction: column; gap: 3px;
+  flex: 1; min-width: 0;
+  padding: 9px 10px;
+  background: none; border: none; cursor: pointer;
+  text-align: left;
+  color: inherit;
+}
+.pv-card-main b {
+  font-size: 12.5px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pv-card-main code {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--color-foreground-subtlest);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pv-using { font-size: 10px; color: var(--color-primary); }
+.pv-card-x {
+  width: 24px; flex: none;
+  display: flex; align-items: center; justify-content: center;
+  border: none; background: none; cursor: pointer;
+  color: var(--color-foreground-subtlest);
+  opacity: 0;
+  transition: opacity .12s ease;
+}
+.pv-card:hover .pv-card-x { opacity: 1; }
+.pv-card-x:hover { color: var(--color-destructive); }
+
+.pv-add {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
+  min-width: 190px; min-height: 62px;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--radius-lg);
+  background: none; cursor: pointer;
+  font-size: 11.5px;
+  color: var(--color-foreground-subtlest);
+}
+.pv-add:hover {
+  border-color: var(--color-input-border-focused);
+  color: var(--color-foreground-subtle);
+}
+.pv-add span { font-size: 14px; line-height: 1; }
+
+.pv-new {
+  display: flex; flex-direction: column; gap: 6px;
+  min-width: 240px;
+  padding: 9px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-card);
+}
+.pv-new-actions { display: flex; gap: 6px; }
+
+.pv-foot {
+  display: flex; align-items: center; gap: 8px;
+  margin-top: 14px; padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+  font-size: 11.5px;
+  color: var(--color-foreground-subtlest);
+}
+.pv-empty { padding: 20px 0; font-size: 12px; color: var(--color-foreground-subtlest); }
+
+/* 窄屏：两栏堆成上下，否则左侧 200px 会把表单挤到没法输入 */
+@media (max-width: 720px) {
+  .pv-wrap { grid-template-columns: minmax(0, 1fr); }
+  .pv-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* 设置页里配在组件之间的一段说明文字 */
+.zc-note {
+  margin: -2px 0 12px;
+  font-size: 11.5px; line-height: 1.6;
+  color: var(--color-foreground-subtlest);
+}
+
+.model-menu button small {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--color-foreground-subtlest);
+}
+.model-menu button.on small { margin-left: auto; }
+.model-menu button .tick { margin-left: 4px; }
+.model-menu-empty {
+  padding: 9px 10px;
+  font-size: 11.5px;
+  color: var(--color-foreground-subtlest);
+}
+
+/* 密钥只能在"显式点移除"时清掉：空输入框保存不等于删除，否则会误伤 */
+.pv-clear {
+  margin-left: auto;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-size: 10.5px;
+  color: var(--color-foreground-subtlest);
+}
+.pv-clear:hover { color: var(--color-destructive); text-decoration: underline; }

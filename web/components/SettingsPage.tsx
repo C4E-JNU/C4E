@@ -11,6 +11,7 @@ import AgentsSection from "./AgentsSection";
 import ToolsSection from "./ToolsSection";
 import SkillsSection from "./SkillsSection";
 import WorkflowsSection from "./WorkflowsSection";
+import ProvidersSection from "./ProvidersSection";
 
 export type SettingsSection =
   | "general" | "appearance" | "models" | "shortcuts"
@@ -206,6 +207,16 @@ export default function SettingsPage({
     }
   }
 
+  /** 参数值与 schema 一起拉：供应商那边切了模型，这里要跟着刷新 */
+  const reloadParams = useCallback(async () => {
+    try {
+      const r = await fetch(API_URL.settingsSchema, { cache: "no-store" });
+      const d = (await r.json()) as { schema?: ParamSpec[]; values?: Record<string, unknown> };
+      setSchema(d.schema ?? []);
+      setParams(d.values ?? {});
+    } catch { /* 内核不在线时保持上一次的值，不把界面清空 */ }
+  }, []);
+
   useEffect(() => {
     if (!open) return;
     setS(loadExt());
@@ -213,13 +224,7 @@ export default function SettingsPage({
     if (SETTINGS_ITEMS.some((i) => i.id === target)) setSection(target);
 
     // 运行参数：值和 schema 一起拿，前端不猜范围
-    fetch(API_URL.settingsSchema, { cache: "no-store" })
-      .then((r) => r.json())
-      .then((d: { schema?: ParamSpec[]; values?: Record<string, unknown> }) => {
-        setSchema(d.schema ?? []);
-        setParams(d.values ?? {});
-      })
-      .catch(() => {});
+    void reloadParams();
 
     // 本地缓存先渲染，再从服务端拉一次：设置属于账号级偏好，换设备也该在
     fetch(API_URL.settings, { cache: "no-store" })
@@ -233,7 +238,7 @@ export default function SettingsPage({
         applyTheme(merged);
       })
       .catch(() => {});
-  }, [open, initial]);
+  }, [open, initial, reloadParams]);
 
   // 默认选中当前任务 / 它的分组：打开记忆页直接看到"我现在这段对话"的记忆
   useEffect(() => {
@@ -525,19 +530,19 @@ export default function SettingsPage({
 
           {section === "models" && (
             <>
-              <Card title="模型供应商">
-                <Row label="DeepSeek" desc="OpenAI 兼容接口 · 当前默认">
-                  <span className={`zc-badge${status?.ready ? " ok" : ""}`}>{status?.ready ? "已连接" : "未配置密钥"}</span>
-                </Row>
-                <Row label="上下文窗口" desc="在「上下文与压缩」里可调预算；这里跟随模型默认">
-                  <code className="zc-code">{String(params["ctx.budget"] ?? 64000)} tokens</code>
-                </Row>
-                <Row label="添加供应商" desc="开发中：当前仅内置 DeepSeek（OpenAI 兼容）">
-                  <button className="zc-btn" disabled title="功能开发中">添加</button>
-                </Row>
+              <Card title="提供者">
+                <p className="zc-note">
+                  提供者端点、API 密钥和模型管理。密钥只存本机，接口只回掩码。
+                </p>
+                <ProvidersSection onToast={onToast} onApplied={() => void reloadParams()} />
               </Card>
               <Card title="采样参数">
-                <ParamRows items={schema.filter((i) => i.group === "model")} values={params} onChange={saveParam} />
+                {/* model.name 已经由上面的模型卡片管，别再出现一个下拉 */}
+                <ParamRows
+                  items={schema.filter((i) => i.group === "model" && i.key !== "model.name")}
+                  values={params}
+                  onChange={saveParam}
+                />
               </Card>
             </>
           )}
@@ -1256,7 +1261,8 @@ function ParamControl({
           if (e.key === "Enter") (e.target as HTMLInputElement).blur();
         }}
       />
-      {item.unit && <span className="param-unit">{item.unit}</span>}
+      {/* 恒渲染占位槽：宽度由 CSS 固定，有单位/无单位两种行才对得齐 */}
+      <span className="param-unit">{item.unit ?? ""}</span>
     </div>
   );
 }

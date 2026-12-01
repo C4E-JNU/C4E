@@ -361,24 +361,23 @@ function MessageRow({
 /** 模型下拉：原来是个带 ▾ 却点不动的假按钮，现在真能换（写设置 → 下一轮重建 agent） */
 function ModelPicker({ model, onPicked }: { model?: string; onPicked: (v: string) => void }) {
   const [open, setOpen] = useState(false);
-  const [options, setOptions] = useState<{ value: string; label: string }[]>([]);
+  const [options, setOptions] = useState<{ value: string; label: string; provider_name: string; model: string }[]>([]);
   const boxRef = useRef<HTMLSpanElement>(null);
   // 不要拿一个写死的型号兜底：供应商下线旧 id 之后，兜底串会让药丸长期显示
   // 一个根本不存在的模型（用户看到 deepseek-chat 却跑着 flash）。取不到就说"默认模型"。
   const current = ((model || "").split(":").pop() || "默认模型") as string;
 
   useEffect(() => {
-    if (!open || options.length) return;
-    fetch(API_URL.settingsSchema, { cache: "no-store" })
+    if (!open) return;
+    // 选项来自供应商配置（启用 + 已填密钥的家的全部模型），不是写死的白名单。
+    // 每次打开都拉：用户可能刚在设置页加了一个模型。
+    fetch(API_URL.providers, { cache: "no-store" })
       .then((r) => r.json())
-      .then((d: { schema?: { key: string; options?: [string, string][] }[] }) => {
-        const item = (d.schema || []).find((i) => i.key === "model.name");
-        setOptions(
-          (item?.options || []).map(([value, label]) => ({ value, label })),
-        );
+      .then((d: { picker?: { value: string; label: string; provider_name: string; model: string }[] }) => {
+        setOptions(d.picker || []);
       })
       .catch(() => setOptions([]));
-  }, [open, options.length]);
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -391,12 +390,15 @@ function ModelPicker({ model, onPicked }: { model?: string; onPicked: (v: string
 
   async function pick(value: string) {
     setOpen(false);
-    onPicked(value);
+    const [provider, ...rest] = value.split(":");
+    const picked = rest.join(":");
+    onPicked(picked);
     try {
-      await fetch(API_URL.settings, {
-        method: "PUT",
+      // 切换供应商要服务端一起改：base_url / 密钥由后端按 provider 查
+      await fetch(API_URL.providerActive, {
+        method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ "model.name": value }),
+        body: JSON.stringify({ provider, model: picked }),
       });
     } catch { /* 失败就保持界面原值，下一轮状态会纠正 */ }
   }
@@ -411,14 +413,17 @@ function ModelPicker({ model, onPicked }: { model?: string; onPicked: (v: string
       </button>
       {open && (
         <div className="model-menu">
-          {(options.length ? options : [{ value: current, label: current }]).map((o) => (
+          {options.length === 0 && <div className="model-menu-empty">还没有可用模型：先到设置 → 模型设置里填密钥</div>}
+          {options.map((o) => (
             <button
               key={o.value}
-              className={o.value === current ? "on" : ""}
+              className={o.model === current ? "on" : ""}
               onClick={() => pick(o.value)}
+              title={`${o.provider_name} · ${o.model}`}
             >
-              {o.label}
-              {o.value === current && <Icon name="check" size={13} className="tick" />}
+              <span>{o.label}</span>
+              <small>{o.provider_name}</small>
+              {o.model === current && <Icon name="check" size={13} className="tick" />}
             </button>
           ))}
           <div className="model-menu-foot">改的是全局参数，下一轮生效</div>

@@ -1,36 +1,65 @@
 @echo off
-chcp 65001 >nul
-title fastWork v2 - ç”Ÿäº§çº§ Agent å…¨æ ˆ
+chcp 936 >nul
+setlocal
+title fastWork v2
+cd /d "%~dp0"
 
 echo ============================================
 echo   fastWork v2  LangGraph + FastAPI + AI SDK
 echo ============================================
 echo.
 
-cd /d "%~dp0"
-
 if not exist ".venv" (
-    echo [1/3] é¦–æ¬¡è¿è¡Œï¼Œå®‰è£… Python ä¾èµ–...
+    echo [1/3] Ê×´ÎÔËĞĞ£¬°²×° Python ÒÀÀµ...
     call uv sync
 )
-
 if not exist "web\node_modules" (
-    echo [2/3] é¦–æ¬¡è¿è¡Œï¼Œå®‰è£…å‰ç«¯ä¾èµ–...
+    echo [2/3] Ê×´ÎÔËĞĞ£¬°²×°Ç°¶ËÒÀÀµ...
     pushd web
     call npm install
     popd
 )
 
-if not exist "web\out\index.html" (
-    echo [2/3] æ„å»ºå‰ç«¯é™æ€äº§ç‰©...
+if /i "%~1"=="dev" (
+    echo [3/3] ¿ª·¢Ä£Ê½£ºÁ½¸ö´°¿Ú£¬¸÷×ÔÈÈ¸üĞÂ
+    echo   ºó¶Ë http://localhost:8000  £¨--reload£¬¸Ä Python ×Ô¶¯ÖØÆô£©
+    echo   Ç°¶Ë http://localhost:3000  £¨Next ÈÈ¸üĞÂ£¬¸ÄÇ°¶ËÁ¢¼´ÉúĞ§£©
+    echo   Ç°¶ËÄ¬ÈÏ°ÑÇëÇó´òµ½ 8000£¬ºó¶Ë CORS ÒÑ·ÅĞĞ 3000
+    echo.
+    start "fastWork ºó¶Ë 8000" cmd /k ".venv\Scripts\python.exe -m uvicorn api.main:app --host 127.0.0.1 --port 8000 --reload"
+    start "fastWork Ç°¶Ë 3000" cmd /k "cd web && npm run dev"
+    echo Á½¸ö´°¿ÚÒÑµ¯³ö¡£µÈÇ°¶Ë´òÓ¡ ready ºó£¬´ò¿ª http://localhost:3000
+    echo ¹ØµôÄÇÁ½¸ö´°¿Ú¼´Í£Ö¹·şÎñ£¨±¾´°¿Ú¿ÉÒÔ¹Ø£©¡£
+    exit /b 0
+)
+
+if /i "%~1"=="build" (
+    echo ¹¹½¨Ç°¶Ë¾²Ì¬²úÎï...
     pushd web
     call npm run build:static
     popd
+    echo.
+    echo ¹¹½¨½áÊø¡£²úÎïÔÚ web\out£¬ÈôÉÏ·½ÓĞ±¨´íÔòËµÃ÷Ê§°Ü¡£
+    exit /b 0
 )
 
-echo [3/3] å¯åŠ¨æœåŠ¡ï¼šhttp://localhost:8000
-echo   ç•Œé¢ä¸ API åŒä¸€ä¸ªè¿›ç¨‹ï¼Œæ•°æ®åœ¨ .\dataï¼Œå·¥ä½œåŒºåœ¨ .\workspace
+echo [3/3] ¼ì²éÇ°¶Ë²úÎï...
+if not exist "web\out\index.html" (
+    echo       Ã»ÓĞ²úÎï£¬¿ªÊ¼¹¹½¨£¨Ô¼ 20 Ãë£©...
+    pushd web
+    call npm run build:static
+    popd
+) else (
+    echo       ¸´ÓÃÒÑÓĞ²úÎï web\out
+    echo       ×¢Òâ£º¸Ä¹ıÇ°¶ËÔ´Âë±ØĞëÖØĞÂ¹¹½¨£¬·ñÔò½çÃæ»¹ÊÇ¾ÉµÄ¡£
+    echo             start.bat build   Ö»ÖØ½¨Ç°¶Ë
+    echo             start.bat dev     Ç°ºó¶Ë·Ö±ğÈÈ¸üĞÂ
+)
 echo.
-
-start "" http://localhost:8000
+echo ÕıÔÚÆô¶¯£ºhttp://localhost:8000
+echo   ½çÃæÓë API Í¬Ò»¸ö½ø³Ì£»Êı¾İÔÚ .\data£¬¹¤×÷ÇøÔÚ .\workspace
+echo   Ê×´ÎÆô¶¯Òª¼ÓÔØÄ£¿é£¬Ô¼ 10 Ãëºó²Å¿ªÊ¼¼àÌı£¬±ğ¼±×ÅË¢ĞÂ
+echo   ¹Ø±Õ±¾´°¿Ú¼´Í£Ö¹·şÎñ
+echo.
 call uv run uvicorn api.main:app --host 127.0.0.1 --port 8000
+exit /b 0

@@ -32,9 +32,10 @@ from langchain.agents.middleware import (
 )
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_deepseek import ChatDeepSeek
+from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite import SqliteSaver
 
-from . import agents_store, checkpoints, custom_tools, events, graph, hooks, mcp, media, memory, permissions, plan, settings_store, skills
+from . import agents_store, checkpoints, custom_tools, events, graph, hooks, mcp, media, memory, permissions, plan, providers, settings_store, skills
 from .config import settings
 from .mcp_tools import build_mcp_tools
 from .tools import TOOLS
@@ -50,15 +51,33 @@ _CACHE_LOCK = threading.Lock()
 
 
 def _build_model(cfg: dict):
-    """模型工厂：真实 DeepSeek 官方 provider，不做离线降级。"""
-    return ChatDeepSeek(
-        model=cfg["model.name"],
-        api_key=settings.deepseek_api_key,
+    """模型工厂：按供应商配置建客户端，不做离线降级。
+
+    两家客户端而不是一家：
+    - `client == "deepseek"` → ChatDeepSeek。DeepSeek 的 reasoning 字段由它处理，
+      官方通道继续用它，避免"为了统一而统一"引入回归。
+    - 其余 → ChatOpenAI + 自定义 base_url。月之暗面/智谱/百炼/xAI/硅基流动/
+      OpenRouter/Ollama 都是 OpenAI 兼容端点，一个客户端够用。
+
+    api_key 为空时照样构造（让供应商返回 401），不在这里做假成功：
+    没有密钥就该让用户看到"未配置密钥"，而不是模型悄悄降级成别的东西。
+    """
+    spec = providers.spec(cfg["model.name"])
+    common = dict(
+        model=spec["model"],
+        api_key=spec["api_key"],
         temperature=cfg["model.temperature"],
         max_tokens=int(cfg["model.maxTokens"]) or None,
         top_p=cfg["model.topP"],
         streaming=True,
     )
+    if spec["client"] == "deepseek":
+        # 官方默认地址已在库里，显式传更稳（用户可能改成中转地址）
+        kwargs = dict(common)
+        if spec["base_url"]:
+            kwargs["base_url"] = spec["base_url"]
+        return ChatDeepSeek(**kwargs)
+    return ChatOpenAI(base_url=spec["base_url"] or None, **common)
 
 
 def _build_middleware(cfg: dict):
@@ -118,6 +137,10 @@ def _build_middleware(cfg: dict):
         graph_block = graph.prompt_section()
         if graph_block:
             parts.append(graph_block)
+        # 运行在哪个供应商的哪个模型上：模型自报身份时不该按训练数据臆测
+        who = providers.prompt_section()
+        if who:
+            parts.append(who)
         # 计划模式提示：守卫负责硬拦截，这里负责让模型知道自己处于什么状态
         if plan.is_active(permissions.current_session()):
             parts.append(
@@ -241,6 +264,8 @@ def get_agent():
         f"|agents:{agents_store.revision()}"
         f"|mcp:{mcp.manager.generation()}"
         f"|custom:{custom_tools.revision()}"
+        # 供应商配置（地址/密钥/模型清单）变了必须重建：模型客户端是构建期固定的
+        f"|providers:{providers.revision()}"
     )
     agent = _CACHE["agent"]
     if agent is not None and _CACHE["fingerprint"] == fp:

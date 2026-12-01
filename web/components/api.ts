@@ -58,6 +58,10 @@ export const API_URL = {
   workflows: `${API_BASE}/workflows`,
   workflow: (name: string) => `${API_BASE}/workflows/${encodeURIComponent(name)}`,
   workflowRun: (name: string) => `${API_BASE}/workflows/${encodeURIComponent(name)}/run`,
+  // 供应商：多提供方 + 自定义端点 + 模型清单（密钥只回掩码，不回明文）
+  providers: `${API_BASE}/providers`,
+  providerActive: `${API_BASE}/providers/active`,
+  providerTest: `${API_BASE}/providers/test`,
   // 技能：列表 / 读一个 / 保存 / 删除（落盘仍是 SKILL.md）
   skills: `${API_BASE}/skills`,
   skillOne: (name: string, scope?: string) =>
@@ -344,4 +348,37 @@ export type AgentsState = {
   agents: AgentProfile[];
   colors: string[];
   dirs: { user: string; project: string };
+};
+
+/** 供应商里的一条模型：id 是请求里真正写的型号，label 是给人看的 */
+export type ProviderModel = { id: string; label: string };
+
+/**
+ * 供应商条目。`api_key` 字段**不存在**——后端只返回 has_key 与掩码，
+ * 保存时传空或掩码表示"不改动"，避免明文在网络上反复传输。
+ */
+export type ProviderItem = {
+  id: string;
+  name: string;
+  /** deepseek = 官方专属通道（处理 reasoning 字段）；openai = OpenAI 兼容端点 */
+  client: string;
+  base_url: string;
+  desc: string;
+  enabled: boolean;
+  has_key: boolean;
+  key_masked: string;
+  models: ProviderModel[];
+};
+
+export type ProvidersState = {
+  providers: ProviderItem[];
+  active: { provider: string; model: string };
+  revision: string;
+};
+
+export type ProviderTestResult = {
+  ok: boolean;
+  status?: number;
+  detail: string;
+  models?: string[];
 };

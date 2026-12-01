@@ -5,12 +5,31 @@
 """
 from __future__ import annotations
 
-from pydantic import AliasChoices, Field
+from pathlib import Path
+
+from pydantic import AliasChoices, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# 项目根（app/ 的上一层）。所有相对路径都以它为锚点。
+#
+# 为什么不用「进程当前目录」（2026-12-01 修复）：
+# 之前 sqlite_path / data_dir / workspace / static_dir 全是裸相对路径，只有在
+# 项目根目录下启动才正确。一旦用户从别处 `uvicorn api.main:app`（或在 IDE 里
+# 用别的 Working directory 跑），会静默出现两类事故：
+#   1. 数据库落到别处 → 历史上全是空会话；
+#   2. web/out 找不到 → 首页 404，但 /api 一切正常，极难定位。
+# 主流做法都是锚定包/项目根（Next 的 next.config 目录、Django 的 BASE_DIR），
+# 而不是依赖 cwd。这里用 __file__ 反推，与启动目录彻底解耦。
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_prefix="FW2_", extra="ignore")
+    model_config = SettingsConfigDict(
+        # .env 也锚到项目根，避免「在别的目录启动就读不到 .env」
+        env_file=str(PROJECT_ROOT / ".env"),
+        env_prefix="FW2_",
+        extra="ignore",
+    )
 
     # 模型：官方 provider 全名。2026-12 起供应商只保留 deepseek-flash（多模态）
     # 与 deepseek-v4-pro（纯文本）两个 id，旧的 deepseek-chat / v4.1-flash 会 400
@@ -50,6 +69,19 @@ class Settings(BaseSettings):
     @property
     def origins(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @model_validator(mode="after")
+    def _anchor_relative_paths(self) -> "Settings":
+        """把四个裸相对路径就地改成以项目根为锚的绝对路径。
+
+        放在校验后统一改写，是为了让 20 多处 `Path(settings.xxx)` 的调用点
+        一行都不用动；环境变量里给了绝对路径则原样保留（容器挂载 / 自定义目录）。
+        """
+        for name in ("sqlite_path", "data_dir", "workspace", "static_dir"):
+            raw = getattr(self, name, "")
+            if raw and not Path(raw).is_absolute():
+                object.__setattr__(self, name, str((PROJECT_ROOT / raw).resolve()))
+        return self
 
 
 settings = Settings()

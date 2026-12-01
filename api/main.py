@@ -45,6 +45,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -53,6 +54,7 @@ from fastapi.staticfiles import StaticFiles
 from app import checkpoints, context as ctx_util, hooks
 from app import db, events, media, memory, ocr, paths, present, permissions, search, snapshot, web
 from app import agents_store, auth, custom_tools, mcp, settings_store, skills, subagent, workflows
+from app import providers
 from app.agent import get_agent, rebuild_thread_from_events, stream_events
 from app.config import settings
 from app.scheduler import execute as run_automation, next_run_ts, scheduler_loop
@@ -900,6 +902,96 @@ async def put_settings(request: Request):
     if out.get("mcp.servers") != before:
         asyncio.get_running_loop().run_in_executor(None, _mcp_boot)
     return {"settings": db.load_settings(), "values": out}
+
+
+# ---------------- 供应商（用户特化：多供应商可编辑） ----------------
+
+def _sync_active_model(model: str) -> None:
+    """供应商侧确定模型后，把 kernel 用的 model.name 同步过去。
+
+    两处状态必须一致：providers.active 决定 base_url/密钥，settings 的
+    model.name 决定请求里写哪个型号。只改一处会出现"界面显示 A、实际跑 B"。
+    """
+    if model:
+        settings_store.update({"model.name": model})
+
+
+@app.get("/api/providers")
+def get_providers():
+    """供应商清单（密钥脱敏）+ 当前生效的供应商与模型。"""
+    return providers.describe()
+
+
+@app.put("/api/providers")
+async def put_providers(request: Request):
+    body = await request.json()
+    try:
+        out = providers.save(body if isinstance(body, dict) else {})
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_active_model(out["active"]["model"])
+    return out
+
+
+@app.post("/api/providers/active")
+async def put_active_provider(request: Request):
+    """切换当前供应商/模型（模型选择器的药丸走这里）。"""
+    body = await request.json()
+    try:
+        out = providers.set_active(str(body.get("provider") or ""), str(body.get("model") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _sync_active_model(out["active"]["model"])
+    return out
+
+
+@app.post("/api/providers/test")
+async def test_provider(request: Request):
+    """测试连接：用给的地址与密钥拉一次 /models。
+
+    为什么要在服务端测而不是前端直连：浏览器直连会被 CORS 挡掉，而那些
+    OpenAI 兼容网关大多不发 CORS 头——直连测出来的"失败"是假失败。
+    这里只允许 http/https（明确拒绝 file:// 之类），环回地址放行（Ollama）。
+    它和 web_fetch 的 SSRF 防护不是一回事：这是用户自己配置的出站连接。
+    """
+    body = await request.json()
+    base = str(body.get("base_url") or "").strip().rstrip("/")
+    key = str(body.get("api_key") or "").strip()
+    pid = str(body.get("provider") or "")
+    # 前端没传地址/密钥时回落到库里已存的那份：页面上看到的就是生效值，
+    # 用户只点"测试"不该因为少传一个字段就报错
+    stored = (providers.by_id(pid) if pid else None) or providers.active()
+    if not base:
+        base = str(stored.get("base_url") or "").strip().rstrip("/")
+    # 前端不会回传明文密钥（只回掩码）：没给就用库里已存的那份
+    if not key or "•" in key:
+        key = ((stored or {}).get("api_key") or "").strip()
+    if not base:
+        return {"ok": False, "detail": "先填 API 域名（base URL）"}
+    if not base.lower().startswith(("http://", "https://")):
+        return {"ok": False, "detail": "地址必须以 http:// 或 https:// 开头"}
+    url = base + "/models"
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    try:
+        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
+            resp = await client.get(url, headers=headers)
+    except httpx.HTTPError as exc:
+        return {"ok": False, "detail": f"连不上：{type(exc).__name__} {exc}"[:300]}
+    if resp.status_code == 401:
+        return {"ok": False, "status": 401, "detail": "密钥无效（401）"}
+    if resp.status_code == 404:
+        return {"ok": False, "status": 404, "detail": "地址不对（404）：确认 base URL 是否要带 /v1"}
+    if resp.status_code >= 400:
+        return {"ok": False, "status": resp.status_code, "detail": f"HTTP {resp.status_code}：{resp.text[:200]}"}
+    ids: list[str] = []
+    try:
+        data = resp.json()
+        for item in (data.get("data") or [])[:200]:
+            if isinstance(item, dict) and item.get("id"):
+                ids.append(str(item["id"]))
+    except ValueError:
+        return {"ok": False, "status": resp.status_code, "detail": "返回的不是 JSON：地址可能指向了网页而不是 API"}
+    return {"ok": True, "status": resp.status_code, "models": ids, "detail": f"连上了，{len(ids)} 个模型"}
 
 
 # ---------------- 工作流（用户特化） ----------------
