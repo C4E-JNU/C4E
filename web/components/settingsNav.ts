@@ -17,7 +17,7 @@ import type { IconName } from "./icons";
 export type SettingsSection =
   | "general" | "appearance" | "nav" | "models" | "shortcuts"
   | "personalization" | "behavior" | "subagents" | "tools" | "skills" | "workflows" | "loop"
-  | "memory" | "context" | "permissions" | "web"
+  | "memory" | "context" | "permissions" | "web" | "xwiki"
   | "automations" | "mcp" | "hooks" | "usage";
 
 export type SettingsItem = {
@@ -46,6 +46,7 @@ export const SETTINGS_ITEMS: SettingsItem[] = [
   { id: "context", label: "上下文与压缩", icon: "frame", desc: "窗口预算、压缩方式、大结果落盘", group: "Agent 能力" },
   { id: "permissions", label: "权限与沙箱", icon: "shield", desc: "只读 / 工作区写入 / 完全访问，审批与命令拒绝列表", group: "Agent 能力" },
   { id: "web", label: "搜索与网页", icon: "globe", desc: "搜索提供方、来源数量、抓取边界", group: "Agent 能力" },
+  { id: "xwiki", label: "XWiki", icon: "book", desc: "实验室 Wiki 的地址与账号；配置后智能体可查可写", group: "Agent 能力" },
   { id: "automations", label: "自动化", icon: "sparkle", desc: "定时任务：按时间自动跑一轮，结果出现在任务列表", group: "Agent 能力" },
   { id: "mcp", label: "插件与 MCP", icon: "link", desc: "接入外部 MCP 服务器，工具自动出现在对话里", group: "Agent 能力" },
   { id: "hooks", label: "Hooks 钩子", icon: "wrench", desc: "会话与工具事件上挂自定义命令，项目级需审阅信任", group: "Agent 能力" },

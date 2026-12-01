@@ -934,10 +934,18 @@ def web_search_api(q: str, maxResults: int = 0):
 
 # ---------------- 设置与参数 ----------------
 
+# XWiki 密码打码哨兵：GET 回掩码而不是明文（前端拿到掩码原样回传 = 不改动）。
+# 与 providers 的 key_masked 同一思路；本机单用户应用，重点是别在网络上反复传明文。
+XWIKI_PW_MASK = "••••••••"
+
+
 @app.get("/api/settings")
 def get_settings():
     """返回原始 KV（主题/字号等前端偏好）加上可视化参数当前值。"""
-    return {"settings": db.load_settings(), "values": settings_store.values()}
+    raw = db.load_settings()
+    if raw.get("xwiki.password"):
+        raw = {**raw, "xwiki.password": XWIKI_PW_MASK}
+    return {"settings": raw, "values": settings_store.values()}
 
 
 @app.get("/api/settings/schema")
@@ -952,6 +960,12 @@ def settings_schema():
 def library_tree():
     """整棵资料库树：文件夹（path/depth/intro）+ 每层条目数 + 缩进文本。"""
     return library.tree()
+
+
+@app.get("/api/library/search")
+def library_search(q: str, limit: int = 10):
+    """混合检索（切块向量 + 关键词 + LIKE 保底），前端搜索框与工具共用一套。"""
+    return library.search(q, limit)
 
 
 @app.get("/api/library/entry")
@@ -979,6 +993,60 @@ async def library_entry_put(request: Request):
 @app.delete("/api/library/entry")
 def library_entry_delete(id: str):
     return library.delete_entry(id)
+
+
+@app.post("/api/library/folder")
+async def library_folder_post(request: Request):
+    """新建分组（老项目 UI：每个夹自带「🗂️ 加子夹」按钮）。"""
+    body = await request.json()
+    return library.create_folder(
+        str(body.get("name") or ""), str(body.get("parentId") or ""),
+        str(body.get("intro") or ""),
+    )
+
+
+@app.patch("/api/library/folder")
+async def library_folder_patch(request: Request):
+    """改分组（name/intro）或移动（parentId）。一次只做一件事，字段齐了算移动。"""
+    body = await request.json()
+    gid = str(body.get("id") or "")
+    if "parentId" in body:
+        return library.move_group(gid, str(body.get("parentId") or ""))
+    return library.update_folder(gid, body.get("name"), body.get("intro"))
+
+
+@app.delete("/api/library/folder")
+def library_folder_delete(id: str, mode: str = "move_up"):
+    """删分组：mode=move_up（默认，子夹与条目上移）| cascade（子夹删、条目去根级）。
+    分组只是分类，任何模式都不删条目内容（老项目同约定）。"""
+    return library.delete_group(id, mode)
+
+
+@app.post("/api/library/upload")
+async def library_upload(request: Request, folderId: str = ""):
+    """上传文件 → 解析成文本 → 建条目（老项目「📤 上传到此夹」的同职能端点）。
+
+    解析复用图谱库的 parse_file（pdf/docx/图片/文本类同一条管线），入库后走
+    同一套递归重叠切块 + 向量化检索。"""
+    import tempfile
+    from pathlib import Path
+
+    from app.docgraph_ingest import parse_file
+
+    form = await request.form()
+    f = form.get("file")
+    if f is None or isinstance(f, str):
+        raise HTTPException(status_code=400, detail="缺少 file 字段")
+    suffix = Path(str(f.filename or "")).suffix.lower()
+    with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+        tmp.write(await f.read())
+        tmp_path = tmp.name
+    try:
+        text, _notes = parse_file(tmp_path)
+    finally:
+        Path(tmp_path).unlink(missing_ok=True)
+    title = Path(str(f.filename or "未命名")).stem or "未命名"
+    return library.create_entry(title, text, folderId)
 
 
 # ---------------- 图谱库（文档图谱：文档=节点、受控词表、自动织边） ----------------
@@ -1117,6 +1185,8 @@ async def put_settings(request: Request):
     body = await request.json()
     values = body.get("settings") if isinstance(body.get("settings"), dict) else body
     values = values or {}
+    # 掩码哨兵原样回传 = 用户没改密码，不落库（落了就把真密码盖掉了）
+    values = {k: v for k, v in values.items() if v != XWIKI_PW_MASK}
     # 主题/字号这类前端偏好照旧存 KV；内核参数走白名单 + 类型校验
     extra = {k: v for k, v in values.items() if k not in settings_store.DEFAULTS}
     if extra:

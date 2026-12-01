@@ -14,13 +14,14 @@ from app import library
 
 @pytest.fixture(autouse=True)
 def _clean_library():
-    """每个测试前清空两张表，测试之间互不污染（走 conftest 的临时库）。"""
+    """每个测试前清空资料库三张表，测试之间互不污染（走 conftest 的临时库）。"""
     from app import db
 
     db.init_db()  # library 测试不走 API，建表自己触发
     with db.connect() as conn:
         conn.execute("DELETE FROM library_folders")
         conn.execute("DELETE FROM library_entries")
+        conn.execute("DELETE FROM library_chunks")
     library._stamp_cache = None
     library._text_cache = ""
     yield
@@ -135,3 +136,79 @@ def test_manage_tool_dispatch():
         "action": "move_folder", "entry_id": gid["id"], "new_parent_id": child["id"],
     }))["error"]
     assert "未知 action" in _j(library.library_manage.invoke({"action": "nope"}))["error"]
+
+
+# ── 检索流水线（2026-12-02 升级：递归重叠切块 + 向量/关键词混合）──────────
+def _chunks_of(entry_id: str) -> list[dict]:
+    from app import db
+
+    with db.connect() as conn:
+        return [dict(r) for r in conn.execute(
+            "SELECT idx, text, ntok FROM library_chunks WHERE entry_id=? ORDER BY idx",
+            (entry_id,),
+        ).fetchall()]
+
+
+def test_long_entry_chunked_with_overlap():
+    """长条目入库即切块：多块、块数符合预期、相邻块有重叠（主流 RAG 流水线）。"""
+    para = "本段记录催化剂在 300 摄氏度下焙烧两小时后的 XRD 物相与比表面积数据，用于后续对比。" * 3
+    text = "\n\n".join(f"第{i}节：{para}" for i in range(12))  # ~2600 token → 多块
+    eid = library.create_entry("长文献笔记", text)["id"]
+    chunks = _chunks_of(eid)
+    assert len(chunks) >= 3
+    # 相邻块有句边界重叠：后一块的开头出现在前一块的尾部（overlap ≈ 64 token）
+    shared = any(
+        chunks[i + 1]["text"][:15] in chunks[i]["text"]
+        for i in range(len(chunks) - 1)
+    )
+    assert shared, "相邻块应有句边界重叠"
+
+
+def test_keyword_search_hits_chunk_and_merges_to_entry():
+    """fastembed 不可用的环境走关键词路径：块命中归并回条目，mode 如实标 keyword。"""
+    eid = library.create_entry(
+        "焙烧记录",
+        "前言。\n\n" + "样品 A 在 500 度焙烧后出现尖晶石相。" * 30 + "\n\n结尾。",
+    )["id"]
+    s = library.search("尖晶石 XRD 物相")  # 非字面子串：只能靠切块关键词命中
+    assert s["count"] >= 1
+    assert s["mode"] == "keyword"  # 测试环境无 fastembed
+    hit = next(r for r in s["results"] if r["id"] == eid)
+    assert hit["via"] == "keyword"
+    assert "尖晶石" in hit["snippet"]
+    # 字面子串命中永远保底（via=substring）
+    s2 = library.search("样品 A 在 500 度焙烧后出现尖晶石相")
+    assert any(r["via"] == "substring" for r in s2["results"])
+
+
+def test_reindex_on_update_and_cleanup_on_delete():
+    eid = library.create_entry("旧内容", "完全不再提及量子点这一词的旧文本。" * 50)["id"]
+    assert len(_chunks_of(eid)) >= 2
+    library.update_entry(eid, content="新文本只谈钙钛矿太阳能电池的效率。" * 50)
+    chunks = _chunks_of(eid)
+    assert all("量子点" not in c["text"] for c in chunks)      # 旧块被替换
+    assert any("钙钛矿" in c["text"] for c in chunks)          # 新块已入库
+    # 存量条目惰性回填：绕过 create_entry 的钩子直接插一条，检索时补切块
+    from app import db
+
+    with db.connect() as conn:
+        conn.execute(
+            "INSERT INTO library_entries (id,folder_id,title,content,created_at,updated_at)"
+            " VALUES ('ent-legacy','','老条目','直接写库的存量内容，讲介电常数测量。',0,0)"
+        )
+    assert library.search("介电常数")["count"] >= 1
+    with db.connect() as conn:
+        n = conn.execute(
+            "SELECT COUNT(*) n FROM library_chunks WHERE entry_id='ent-legacy'"
+        ).fetchone()["n"]
+    assert n >= 1
+    library.delete_entry(eid)
+    assert _chunks_of(eid) == []  # 删除级联清块
+
+
+def test_tree_includes_entry_meta():
+    """tree() 带条目元数据（前端列表只拉标题，正文按需取——老项目 413KB 教训）。"""
+    eid = library.create_entry("元数据条目", "内容", library.ROOT_NOTE)["id"]
+    t = library.tree()
+    assert any(e["id"] == eid and e["folder_id"] == library.ROOT_NOTE for e in t["entries"])
+    assert "content" not in t["entries"][0]

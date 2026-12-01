@@ -18,7 +18,8 @@ export type IconName =
   | "layers" | "frame" | "shield" | "globe" | "link" | "chart"
   | "chevronDown" | "chevronRight" | "chevronLeft" | "terminal" | "diff" | "search"
   | "file" | "dot" | "folder" | "close" | "copy" | "check"
-  | "listTodo" | "paperclip" | "image" | "at" | "history" | "arrowDown" | "panel";
+  | "listTodo" | "paperclip" | "image" | "at" | "history" | "arrowDown" | "panel"
+  | "book";
 
 const PATHS: Record<IconName, ReactNode> = {
   // 常规设置：三条带滑块的横线
@@ -78,6 +79,13 @@ const PATHS: Record<IconName, ReactNode> = {
     <>
       <rect x="3" y="4" width="18" height="16" rx="2.5" />
       <path d="M9.5 4v16" />
+    </>
+  ),
+  // 书本（XWiki / 知识库类入口）：摊开的两页 + 中缝
+  book: (
+    <>
+      <path d="M12 6.2C10.4 4.9 8.3 4.2 6 4.2H3.5v13.6H6c2.3 0 4.4.7 6 2 1.6-1.3 3.7-2 6-2h2.5V4.2H18c-2.3 0-4.4.7-6 2z" />
+      <path d="M12 6.2v13.6" />
     </>
   ),
   // 上下文：取景框

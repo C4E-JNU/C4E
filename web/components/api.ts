@@ -430,3 +430,14 @@ export const API_URL_DG = {
   retry: `${API_BASE}/docgraph/retry`,
   remove: `${API_BASE}/docgraph/delete`,
 };
+
+// ── 资料库（文件夹树，形态复刻老项目 database.js）────────────────
+export const API_URL_LIB = {
+  root: `${API_BASE}/library`,
+  entry: (id: string) => `${API_BASE}/library/entry?id=${encodeURIComponent(id)}`,
+  entrySave: `${API_BASE}/library/entry`,
+  folder: `${API_BASE}/library/folder`,
+  upload: (folderId: string) =>
+    `${API_BASE}/library/upload${folderId ? `?folderId=${encodeURIComponent(folderId)}` : ""}`,
+  search: (q: string) => `${API_BASE}/library/search?q=${encodeURIComponent(q)}`,
+};

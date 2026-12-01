@@ -15,11 +15,19 @@
 from __future__ import annotations
 
 import json
+import struct
 import time
 import uuid
 from typing import Any
 
-from . import db
+from . import db, docgraph, docgraph_ingest
+
+# 检索切块参数：递归分隔符 + 句边界重叠（切块函数复用 docgraph_ingest.split_long_text，
+# 即图谱库已核对过 GraphRAG/llm_wiki 的那套）。块大小取 512 token：资料库条目多为
+# 千字级笔记，GraphRAG 的 1200 是给整本文档的；重叠 64/512 ≈ 12.5%，略高于
+# GraphRAG 的 8%（100/1200）——短文本相邻块更容易在边界丢上下文。
+CHUNK_TOKENS = 512
+OVERLAP_TOKENS = 64
 
 # 深度硬上限：分组太深没有意义，且会让列目录/展示失控。
 # 这是业务规则（不是防呆兜底）：LLM 或误操作都不该造出 10 层目录。
@@ -141,7 +149,11 @@ def _counts(conn) -> dict[str, int]:
 
 # ── 公开 API（工具与 HTTP 端点共用）──────────────────────────
 def tree() -> dict[str, Any]:
-    """整棵分组树（含 path/depth/条目数），附 tree_text 缩进版供 LLM 导航。"""
+    """整棵分组树（含 path/depth/条目数），附 tree_text 缩进版供 LLM 导航。
+
+    entries 只带元数据（id/标题/所属夹/时间），不带正文——老项目实测教训：
+    65 条正文 413KB 全塞进列表 payload，95% 是浪费；正文按需走 read_entry。
+    """
     ensure_roots()
     with db.connect() as conn:
         _recompute(conn)
@@ -152,6 +164,13 @@ def tree() -> dict[str, Any]:
             ).fetchall()
         ]
         counts = _counts(conn)
+        entries = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT id,title,folder_id,updated_at FROM library_entries"
+                " ORDER BY updated_at DESC"
+            ).fetchall()
+        ]
     rows = _tree_order(rows)
     lines = []
     for f in rows:
@@ -169,6 +188,7 @@ def tree() -> dict[str, Any]:
     return {
         "folders": rows,
         "counts": counts,
+        "entries": entries,
         "tree_text": "\n".join(lines) if lines else "(暂无分组)",
     }
 
@@ -351,6 +371,7 @@ def create_entry(title: str, content: str = "", folder_id: str = "") -> dict[str
             " VALUES (?,?,?,?,?,?)",
             (eid, folder_id, title, content or "", now, now),
         )
+    _reindex_entry(eid)
     return {"status": "ok", "id": eid}
 
 
@@ -367,6 +388,7 @@ def read_entry(entry_id: str) -> dict[str, Any]:
 def update_entry(entry_id: str, title: str | None = None,
                  content: str | None = None,
                  folder_id: str | None = None) -> dict[str, Any]:
+    content_changed = False
     with db.connect() as conn:
         r = conn.execute(
             "SELECT 1 FROM library_entries WHERE id=?", (entry_id,)
@@ -381,6 +403,7 @@ def update_entry(entry_id: str, title: str | None = None,
                 (title.strip(), _now(), entry_id),
             )
         if content is not None:
+            content_changed = True
             conn.execute(
                 "UPDATE library_entries SET content=?, updated_at=? WHERE id=?",
                 (content, _now(), entry_id),
@@ -395,6 +418,8 @@ def update_entry(entry_id: str, title: str | None = None,
                 "UPDATE library_entries SET folder_id=?, updated_at=? WHERE id=?",
                 (folder_id, _now(), entry_id),
             )
+    if content_changed:
+        _reindex_entry(entry_id)
     return {"status": "ok"}
 
 
@@ -405,6 +430,7 @@ def delete_entry(entry_id: str) -> dict[str, Any]:
         )
         if cur.rowcount == 0:
             return {"error": f"条目不存在: {entry_id}"}
+        conn.execute("DELETE FROM library_chunks WHERE entry_id=?", (entry_id,))
     return {"status": "ok"}
 
 
@@ -424,30 +450,160 @@ def list_entries(folder_id: str = "") -> dict[str, Any]:
     return {"count": len(rows), "entries": [dict(r) for r in rows]}
 
 
+# ── 检索层：递归重叠切块 + 向量/关键词混合（用户 2026-12-02 定案）──────────
+def _reindex_entry(entry_id: str) -> bool:
+    """把一条条目切块入库（写入时与存量回填共用）。
+
+    切块用 docgraph_ingest.split_long_text（递归分隔符 + 句边界重叠，Markdown
+    感知）——不是老项目的整条 LIKE，也不是硬切；向量化失败留空 vec 走关键词，
+    与 docgraph 同一条降级约定（结果如实标注，不假装有语义检索）。
+    """
+    with db.connect() as conn:
+        r = conn.execute(
+            "SELECT content FROM library_entries WHERE id=?", (entry_id,)
+        ).fetchone()
+        if r is None:
+            return False
+        text = r["content"] or ""
+    if not text.strip():
+        with db.connect() as conn:
+            conn.execute("DELETE FROM library_chunks WHERE entry_id=?", (entry_id,))
+        return True
+    chunks = docgraph_ingest.split_long_text(
+        text, chunk_tokens=CHUNK_TOKENS, overlap_tokens=OVERLAP_TOKENS
+    )
+    vecs: list[list[float] | None] = [None] * len(chunks)
+    if chunks:
+        try:
+            vecs = list(docgraph.embed_texts(chunks))
+        except RuntimeError:
+            pass  # fastembed 不可用：块级关键词打分
+    with db.connect() as conn:
+        conn.execute("DELETE FROM library_chunks WHERE entry_id=?", (entry_id,))
+        for i, (t, v) in enumerate(zip(chunks, vecs)):
+            blob = struct.pack(f"{len(v)}f", *v) if v is not None else None
+            conn.execute(
+                "INSERT INTO library_chunks (entry_id,idx,text,vec,ntok)"
+                " VALUES (?,?,?,?,?)",
+                (entry_id, i, t, blob, docgraph_ingest._token_count(t)),
+            )
+    return True
+
+
+def _backfill_chunks(cap: int = 50) -> int:
+    """存量条目惰性回填（升级前的老条目在第一次检索时补切块，之后零开销）。
+
+    空内容条目跳过——它们永远产生 0 块，选进来只会每次检索都白跑一遍。
+    """
+    with db.connect() as conn:
+        rows = [
+            r["id"]
+            for r in conn.execute(
+                "SELECT id FROM library_entries"
+                " WHERE TRIM(content)<>'' AND id NOT IN"
+                " (SELECT entry_id FROM library_chunks) LIMIT ?",
+                (cap,),
+            ).fetchall()
+        ]
+    n = 0
+    for eid in rows:
+        if _reindex_entry(eid):
+            n += 1
+    return n
+
+
 def search(query: str, limit: int = 10) -> dict[str, Any]:
-    """子串检索（SQLite LIKE）。主流零依赖知识库的检索就是这个量级；fts5 留给真需要时。"""
+    """混合检索：块级向量召回 + 关键词降级 + LIKE 整条子串保底。
+
+    打分归并到条目级（取该条所有块的最高分）；LIKE 字面命中恒为 1.0——
+    型号、编号这类必须逐字命中的查询不靠语义模型赌运气。mode 如实标注
+    hybrid / keyword，供调用方判断结果可信度（与 docgraph.search 同约定）。
+    """
     q = (query or "").strip()
     if not q:
         return {"error": "query 不能为空"}
-    like = f"%{q}%"
+    limit = max(1, min(int(limit or 10), 50))
+    _backfill_chunks()
     with db.connect() as conn:
-        rows = conn.execute(
-            "SELECT id,folder_id,title,content,updated_at FROM library_entries"
-            " WHERE title LIKE ? OR content LIKE ? ORDER BY updated_at DESC LIMIT ?",
-            (like, like, max(1, min(limit, 50))),
-        ).fetchall()
-    out = []
-    for r in rows:
-        c = r["content"] or ""
+        entries = {
+            r["id"]: dict(r)
+            for r in conn.execute(
+                "SELECT id,folder_id,title,content,updated_at FROM library_entries"
+            ).fetchall()
+        }
+        chunks = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT entry_id,idx,text,vec FROM library_chunks"
+            ).fetchall()
+        ]
+    if not entries:
+        return {"query": q, "mode": "none", "count": 0, "results": []}
+
+    # eid -> (score, snippet)；LIKE 命中先铺底
+    best: dict[str, tuple[float, str]] = {}
+    like_ids: set[str] = set()
+    like = f"%{q}%"
+    for eid, e in entries.items():
+        c = e["content"] or ""
         pos = c.find(q)
-        start = max(0, pos - 60)
-        snippet = c[start:start + 180].replace("\n", " ")
-        out.append({
-            "id": r["id"], "title": r["title"], "folder_id": r["folder_id"],
-            "snippet": snippet if pos >= 0 else c[:180].replace("\n", " "),
-            "updated": _stamp(r["updated_at"]),
+        if q in (e["title"] or "") or pos >= 0:
+            like_ids.add(eid)
+            pos = max(0, pos)
+            start = max(0, pos - 60)
+            best[eid] = (1.0, (c[start:start + 180].replace("\n", " ") or e["title"]))
+
+    scored: list[tuple[float, dict]] = []
+    mode = "hybrid"
+    try:
+        import numpy as np
+
+        qv = np.array(docgraph.embed_texts([q])[0], dtype=np.float32)
+        have = []
+        for ch in chunks:
+            if ch.get("vec"):
+                v = np.frombuffer(ch["vec"], dtype="<f4")
+                if v.size == len(qv):
+                    have.append((ch, v))
+        if not have:
+            raise RuntimeError  # 一条向量都没有 → 整体走关键词
+        mats = np.stack([v for _, v in have])
+        norms = np.linalg.norm(mats, axis=1)
+        norms[norms == 0] = 1
+        sims = mats @ qv / (norms * (np.linalg.norm(qv) + 1e-10))
+        scored = [
+            (float(sims[i]), have[i][0])
+            for i in np.argsort(sims)[::-1][: limit * 6]
+        ]
+    except (RuntimeError, ImportError):
+        mode = "keyword"
+        terms_q = set(docgraph._terms(q))  # CJK 2-gram 拆词（XWIKI 验证过的拆法）
+        if terms_q:
+            for ch in chunks:
+                hit = len(terms_q & set(docgraph._terms(ch["text"])))
+                if hit:
+                    scored.append((min(1.0, hit / len(terms_q)), ch))
+        scored.sort(key=lambda x: x[0], reverse=True)
+
+    for score, ch in scored[:60]:
+        eid = ch["entry_id"]
+        if score > best.get(eid, (0.0, ""))[0]:
+            best[eid] = (score, ch["text"][:180].replace("\n", " "))
+
+    order = sorted(best.items(), key=lambda kv: kv[1][0], reverse=True)[:limit]
+    results = []
+    for eid, (score, snippet) in order:
+        e = entries[eid]
+        results.append({
+            "id": eid,
+            "title": e["title"],
+            "folder_id": e["folder_id"],
+            "score": round(float(score), 4),
+            "via": "substring" if eid in like_ids else ("vector" if mode == "hybrid" else "keyword"),
+            "snippet": snippet,
+            "updated": _stamp(e["updated_at"]),
         })
-    return {"query": q, "count": len(out), "results": out}
+    return {"query": q, "mode": mode, "count": len(results), "results": results}
 
 
 # ── 系统提示注入（与 graph.prompt_section 同套路）─────────────
@@ -503,7 +659,7 @@ def library_tree() -> str:
 
 @tool
 def library_search(query: str, limit: int = 10) -> str:
-    """Full-text search across all library entries (substring match) with snippets."""
+    """Hybrid search across all library entries (recursive-overlap chunk vectors + keywords, with literal substring as floor) with snippets. mode in the result tells hybrid vs keyword."""
     return json.dumps(search(query, limit), ensure_ascii=False)
 
 

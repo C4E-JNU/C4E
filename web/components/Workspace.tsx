@@ -5,6 +5,7 @@ import type { UIMessage } from "ai";
 import { API_BASE, API_URL } from "./api";
 import type { ContextInfo, ToolSpec } from "./api";
 import GraphView from "./GraphView";
+import LibraryView from "./LibraryView";
 import Sidebar from "./Sidebar";
 import ChatView from "./ChatView";
 import TracePanel, { type SideTab } from "./TracePanel";
@@ -54,6 +55,7 @@ export default function Workspace() {
   const [sideTab, setSideTab] = useState<SideTab>("产物");
   const [searchOpen, setSearchOpen] = useState(false);
   const [graphOpen, setGraphOpen] = useState(false);
+  const [libOpen, setLibOpen] = useState(false);
   /** 草稿页选中的落点分组：只记意图，首条消息才落会话 */
   const [draftGroupId, setDraftGroupId] = useState<string | null>(null);
   /** 建会话后要自动发出的首条消息（草稿 → 会话的交接） */
@@ -375,6 +377,7 @@ export default function Workspace() {
           onOpenSettings={openSettings}
           onOpenSearch={() => setSearchOpen(true)}
           onOpenGraph={() => setGraphOpen(true)}
+          onOpenLibrary={() => setLibOpen(true)}
           navPinned={navPinned}
           me={acct?.me ?? null}
           onAuth={(m) => { setAuthMode(m); setAuthOpen(true); }}
@@ -517,6 +520,11 @@ export default function Workspace() {
       <GraphView
         open={graphOpen}
         onClose={() => setGraphOpen(false)}
+        onToast={showToast}
+      />
+      <LibraryView
+        open={libOpen}
+        onClose={() => setLibOpen(false)}
         onToast={showToast}
       />
       <SettingsPage

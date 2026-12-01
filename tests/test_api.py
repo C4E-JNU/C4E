@@ -683,3 +683,84 @@ def test_shell_denylist_and_output(monkeypatch, tmp_path):
         assert "拒绝读取" in guarded and "sk-secret" not in guarded
     finally:
         reset_cwd(token)
+
+
+def test_library_folder_api_and_upload(monkeypatch, tmp_path):
+    """分组 CRUD 端点 + 文件上传建条目（老项目树 UI 的后端面）。"""
+    from app import db
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "sqlite_path", str(tmp_path / "lib.sqlite"))
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path / "data"))
+    db.init_db()
+
+    gid = client.post("/api/library/folder", json={"name": "组会", "intro": "每周汇报"}).json()
+    assert gid["status"] == "ok"
+    # 改名走 PATCH
+    r = client.patch("/api/library/folder", json={"id": gid["id"], "name": "组会记录", "intro": "每周组会"}).json()
+    assert r["status"] == "ok"
+    assert any(f["name"] == "组会记录" for f in client.get("/api/library").json()["folders"])
+    # 上传 .txt → 建条目并进该分组
+    resp = client.post("/api/library/upload?folderId=" + gid["id"],
+                       files={"file": ("LAMMPS笔记.txt", "晶体弛豫完成后输出能量。".encode(), "text/plain")})
+    assert resp.status_code == 200
+    up = resp.json()
+    assert up["status"] == "ok"
+    entry = client.get("/api/library/entry", params={"id": up["id"]}).json()
+    assert entry["folder_id"] == gid["id"] and "弛豫" in entry["content"]
+    # 删分组（move_up）：条目上移不丢
+    r = client.delete("/api/library/folder", params={"id": gid["id"]}).json()
+    assert r["status"] == "ok"
+    assert client.get("/api/library/entry", params={"id": up["id"]}).json()["folder_id"] == ""
+
+
+def test_xwiki_password_masked_and_sentinel(monkeypatch, tmp_path):
+    """XWiki 密码：GET 只回掩码不回明文；掩码原样回传 = 不改动（不盖掉真密码）。"""
+    import json as _json
+
+    from app import db
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "sqlite_path", str(tmp_path / "xw.sqlite"))
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path / "data"))
+    db.init_db()
+
+    real = {"xwiki.baseUrl": "http://wiki.local", "xwiki.user": "u", "xwiki.password": "real-pass"}
+    client.put("/api/settings", json={"settings": real})
+    got = client.get("/api/settings").json()["settings"]
+    assert got["xwiki.password"] == "••••••••"          # 明文不出网
+    assert got["xwiki.baseUrl"] == "http://wiki.local"
+    # 前端把掩码原样回传（用户没改密码）→ 真密码不被盖掉（settings 存的是 JSON 串）
+    client.put("/api/settings", json={"settings": {"xwiki.password": "••••••••"}})
+    with db.connect() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key='xwiki.password'").fetchone()
+    assert row and _json.loads(row["value"]) == "real-pass"
+
+
+def test_library_folder_api_and_upload(monkeypatch, tmp_path):
+    """分组 CRUD 端点 + 文件上传建条目（老项目树 UI 的后端面）。"""
+    from app import db
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "sqlite_path", str(tmp_path / "lib.sqlite"))
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path / "data"))
+    db.init_db()
+
+    gid = client.post("/api/library/folder", json={"name": "组会", "intro": "每周汇报"}).json()
+    assert gid["status"] == "ok"
+    # 改名走 PATCH
+    r = client.patch("/api/library/folder", json={"id": gid["id"], "name": "组会记录", "intro": "每周组会"}).json()
+    assert r["status"] == "ok"
+    assert any(f["name"] == "组会记录" for f in client.get("/api/library").json()["folders"])
+    # 上传 .txt → 建条目并进该分组
+    resp = client.post("/api/library/upload?folderId=" + gid["id"],
+                       files={"file": ("LAMMPS笔记.txt", "晶体弛豫完成后输出能量。".encode(), "text/plain")})
+    assert resp.status_code == 200
+    up = resp.json()
+    assert up["status"] == "ok"
+    entry = client.get("/api/library/entry", params={"id": up["id"]}).json()
+    assert entry["folder_id"] == gid["id"] and "弛豫" in entry["content"]
+    # 删分组（move_up）：条目上移不丢
+    r = client.delete("/api/library/folder", params={"id": gid["id"]}).json()
+    assert r["status"] == "ok"
+    assert client.get("/api/library/entry", params={"id": up["id"]}).json()["folder_id"] == ""

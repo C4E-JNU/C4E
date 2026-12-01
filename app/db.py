@@ -150,6 +150,19 @@ CREATE TABLE IF NOT EXISTS library_entries (
 );
 CREATE INDEX IF NOT EXISTS idx_lib_entries_folder ON library_entries(folder_id);
 
+-- 资料库检索层：条目正文按「递归分隔符 + 句边界重叠」切块后入库（主流 RAG 的
+-- 标准流水线，切块复用 docgraph_ingest.split_long_text；参数对齐 GraphRAG 的
+-- overlap 比例）。vec 是块级 embedding（float32 BLOB），fastembed 不可用时留空
+-- 走关键词打分——与 docgraph 同一条降级约定。条目删除时级联清块。
+CREATE TABLE IF NOT EXISTS library_chunks (
+    entry_id TEXT NOT NULL,
+    idx      INTEGER NOT NULL,
+    text     TEXT NOT NULL,
+    vec      BLOB,                       -- 块级 embedding，NULL = 未向量化
+    ntok     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (entry_id, idx)
+);
+
 -- 图谱库（文档图谱）：文档=节点、分类/项目=受控词表节点、关系=边。
 -- 设计对齐（README 关键设计 37）：Obsidian 式文档图谱形态 + A-MEM 式自动织网
 -- （向量召回候选 → LLM 精判）；GraphRAG 全文抽实体不搬（录入成本 36 倍，且

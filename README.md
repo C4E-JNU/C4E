@@ -527,6 +527,24 @@ workspace/          默认工作区（分组目录建在它下面）
     加载）+ 节点详情卡 + 待审队列页。真实端到端验证：三篇中文文档入库，组会记录
     自动挂上 5 个分类边（多归属正是本设计的目标场景）。
 
+38. **文档树界面复刻 + 检索升级为「递归重叠切块 + 向量」**（`web/components/LibraryView.tsx`
+    + `app/library.py` 检索层，2026-12-02）。界面按用户要求"按老代码的形式做，功能基本
+    一致"：`database.js` 的交互逐条对应——树骨架（根 = 笔记/文档 → 分组递归 → 条目
+    卡片）、按钮下沉到每个分组行（上传/＋条目/加子夹/编辑/移动/删除）、分组行内联
+    intro、空夹也显示（可先搭骨架）、条目正文按需取（老项目 65 条 413KB 的教训）。
+    差异如实标注：📌引用改为复制剪贴板、上传者/年份筛选不搬（无 owner 列），换成
+    混合检索搜索框。检索不再走整条 LIKE：条目写入时用 `split_long_text`（与图谱库
+    同一套递归分隔符 + 句边界重叠，块 512 token / 重叠 64，比例对齐 GraphRAG）切块
+    入 `library_chunks`，块级向量（fastembed 不可用留空走关键词 2-gram），查询时
+    向量召回 + LIKE 字面命中恒 1.0 保底，`mode/via` 如实标注；存量条目检索时惰性
+    回填。端点：`GET /api/library/search`、`POST/PATCH/DELETE /api/library/folder`、
+    `POST /api/library/upload`（复用图谱库 parse_file，pdf/docx/图片一条管线）。
+39. **XWiki 进设置页，悬浮窗 iframe 打开**（`SettingsPage.tsx` xwiki 分区 +
+    `FloatWindow`，2026-12-02 用户定）。配置四件套（地址/账号/密码/wiki 名）存本机
+    服务端 KV；密码 GET 只回掩码、掩码原样回传 = 不改动（与 providers key_masked
+    同思路），前端不落 localStorage。「在悬浮窗打开」用 iframe 嵌 Wiki 页，服务器
+    若设 X-Frame-Options 会白屏——「新标签页打开」兜底。
+
 ## 当前能力边界
 
 已落地：37 个工具 + 意图化工具卡（含 todo_write 任务清单、files_glob、read_image 图片 OCR、后台任务三件套 job_list/output/kill、shell_run 后台参数）、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、

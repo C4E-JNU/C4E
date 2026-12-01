@@ -38,6 +38,8 @@ type Props = {
   onOpenSearch: () => void;
   /** 图谱库是主界面级视图（不是设置页），固定入口（2026-12-02 新增） */
   onOpenGraph: () => void;
+  /** 文档树（老项目文件夹树的复刻），同图谱库一样是主界面级固定入口 */
+  onOpenLibrary: () => void;
   /**
    * 钉在左侧的栏目 id（用户特化，2026-12-01：设置里可自定义）。
    * 顺序即渲染顺序；id 在 settingsNav 里查不到就跳过（旧配置容错）。
@@ -102,7 +104,7 @@ export default function Sidebar({
   sessions, archived, groups, activeId, timeLabel, onActivate, onNewTask,
   onNewTaskInGroup, onRename, onPin, onArchive, onRestore, onDelete,
   onGroupOpenFolder, onGroupRename, onGroupPin, onGroupRemove, onMoveTask,
-  onOpenSettings, onOpenSearch, onOpenGraph, navPinned, me, onAuth,
+  onOpenSettings, onOpenSearch, onOpenGraph, onOpenLibrary, navPinned, me, onAuth,
   offline, onRetry, ready,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -342,6 +344,10 @@ export default function Sidebar({
         <button className="q-row" onClick={onOpenGraph}>
           <span className="q-ico">{ICON.graph}</span>
           <span>图谱库</span>
+        </button>
+        <button className="q-row" onClick={onOpenLibrary}>
+          <span className="q-ico"><Icon name="folder" size={15} /></span>
+          <span>文档树</span>
         </button>
         {navPinned.map((id) => {
           const it = SECTION_BY_ID[id];

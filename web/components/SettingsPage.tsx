@@ -12,6 +12,7 @@ import ToolsSection from "./ToolsSection";
 import SkillsSection from "./SkillsSection";
 import WorkflowsSection from "./WorkflowsSection";
 import ProvidersSection from "./ProvidersSection";
+import FloatWindow from "./FloatWindow";
 
 import { PINNABLE, SECTION_BY_ID, SETTINGS_ITEMS, type SettingsItem, type SettingsSection } from "./settingsNav";
 
@@ -120,6 +121,11 @@ export default function SettingsPage({
   // Hooks：两层配置 + 项目 hook 的信任审批
   const [hookState, setHookState] = useState<HooksState | null>(null);
   const [hookBusy, setHookBusy] = useState("");
+
+  // XWiki（实验室 Wiki 的接入配置；密码后端只回掩码，见 api/main.py GET /api/settings）
+  const [xw, setXw] = useState({ baseUrl: "", user: "", password: "", wiki: "xwiki" });
+  const [xwSaving, setXwSaving] = useState(false);
+  const [wikiWin, setWikiWin] = useState(false);
   const loadHooks = useCallback(async () => {
     try {
       setHookState(await fetch(API_URL.hooks, { cache: "no-store" }).then((r) => r.json()));
@@ -212,10 +218,21 @@ export default function SettingsPage({
       .then((d: { settings?: Record<string, unknown> }) => {
         const remote = d.settings || {};
         if (Object.keys(remote).length === 0) return;
-        const merged = { ...loadExt(), ...(remote as Partial<Ext>) };
+        // xwiki.* 不并入 Ext（不进 localStorage——凭据只在服务端 KV 一份）
+        const extPart = Object.fromEntries(
+          Object.entries(remote).filter(([k]) => !k.startsWith("xwiki.")),
+        );
+        const merged = { ...loadExt(), ...(extPart as Partial<Ext>) };
         setS(merged);
         localStorage.setItem(EXT_KEY, JSON.stringify(merged));
         applyTheme(merged);
+        setXw((p) => ({
+          ...p,
+          baseUrl: String(remote["xwiki.baseUrl"] || ""),
+          user: String(remote["xwiki.user"] || ""),
+          password: String(remote["xwiki.password"] || ""),
+          wiki: String(remote["xwiki.wiki"] || "xwiki"),
+        }));
       })
       .catch(() => {});
   }, [open, initial, reloadParams]);
@@ -308,6 +325,30 @@ export default function SettingsPage({
       onToast("默认权限已更新");
     } catch {
       onToast("保存失败，请检查内核是否在线");
+    }
+  }
+
+  /** XWiki 配置保存：只发 xwiki.* 四个键；密码仍是掩码 = 没改，不发（后端同样拦） */
+  async function saveXwiki() {
+    setXwSaving(true);
+    try {
+      const payload: Record<string, string> = {
+        "xwiki.baseUrl": xw.baseUrl.trim(),
+        "xwiki.user": xw.user.trim(),
+        "xwiki.wiki": xw.wiki.trim() || "xwiki",
+      };
+      const masked = "••••••••";
+      if (xw.password && xw.password !== masked) payload["xwiki.password"] = xw.password;
+      await fetch(API_URL.settings, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ settings: payload }),
+      });
+      onToast("XWiki 配置已保存，智能体下轮可直接调用");
+    } catch {
+      onToast("保存失败，请检查内核是否在线");
+    } finally {
+      setXwSaving(false);
     }
   }
 
@@ -967,6 +1008,54 @@ export default function SettingsPage({
             </>
           )}
 
+          {section === "xwiki" && (
+            <>
+              <Card title="XWiki 接入">
+                <Row label="连接状态" desc="地址 + 账号 + 密码齐了才算可用">
+                  <span className={`zc-badge${xw.baseUrl && xw.user && xw.password ? " ok" : ""}`}>
+                    {xw.baseUrl && xw.user && xw.password ? "已配置" : "未配置"}
+                  </span>
+                </Row>
+                <Row label="Wiki 地址" desc="例：http://your-server:8080/xwiki（不带 /rest）">
+                  <input className="npv-input" style={{ width: 260 }} value={xw.baseUrl}
+                    onChange={(e) => setXw({ ...xw, baseUrl: e.target.value })}
+                    placeholder="http://…" />
+                </Row>
+                <Row label="用户名" desc="老项目实测：大小写敏感（如 HaiqiangXie）">
+                  <input className="npv-input" style={{ width: 200 }} value={xw.user}
+                    onChange={(e) => setXw({ ...xw, user: e.target.value })} />
+                </Row>
+                <Row label="密码" desc="只存本机服务端 KV；这里显示掩码，原样即不改动">
+                  <input className="npv-input" style={{ width: 200 }} type="password" value={xw.password}
+                    onChange={(e) => setXw({ ...xw, password: e.target.value })} />
+                </Row>
+                <div className="mem-actions">
+                  <button className="zc-btn primary" onClick={() => void saveXwiki()} disabled={xwSaving}>
+                    {xwSaving ? "保存中…" : "保存配置"}
+                  </button>
+                  <button className="zc-btn" onClick={() => setWikiWin(true)} disabled={!xw.baseUrl.trim()}>
+                    在悬浮窗打开
+                  </button>
+                  <a className="zc-btn" href={xw.baseUrl.trim()} target="_blank" rel="noreferrer"
+                    title="悬浮窗打不开时的兜底（XWiki 服务器若拒绝被 iframe 嵌入，只能新标签页）">
+                    新标签页打开
+                  </a>
+                </div>
+              </Card>
+              <Card title="智能体怎么用它">
+                <ol className="mem-order">
+                  <li><b>wiki_read</b><span>检索 / 读取页面。走 XWQL 直查（老项目实测 Solr 索引会空），中文已自动拆词召回。</span></li>
+                  <li><b>wiki_write</b><span>创建 / 追加页面内容，带审批（有副作用工具）。</span></li>
+                  <li><b>凭据</b><span>账号密码只存本机服务端，不进 git、不进浏览器 localStorage。</span></li>
+                </ol>
+                <div className="zc-empty">
+                  悬浮窗用 iframe 直接嵌 Wiki 页面；如果你们的 XWiki 配置了 X-Frame-Options
+                  拒绝被嵌入，画布会空白——用上面的「新标签页打开」兜底，或改服务器一行配置。
+                </div>
+              </Card>
+            </>
+          )}
+
           {section === "personalization" && (
             <>
               <Card title="自定义指令">
@@ -1271,6 +1360,24 @@ export default function SettingsPage({
           )}
         </div>
       </main>
+
+      {/* XWiki 悬浮窗：iframe 直接嵌 Wiki 页面（用户 2026-12-02 定：设置里点开，
+          不单独做全屏视图）。服务器若设了 X-Frame-Options 会白屏，兜底按钮在分区里。 */}
+      {wikiWin && xw.baseUrl.trim() && (
+        <FloatWindow
+          title="XWiki"
+          subtitle={xw.baseUrl.trim()}
+          storageKey="c4e.win.xwiki"
+          onClose={() => setWikiWin(false)}
+        >
+          <iframe
+            src={xw.baseUrl.trim()}
+            className="lib-iframe"
+            title="XWiki"
+            referrerPolicy="no-referrer"
+          />
+        </FloatWindow>
+      )}
     </div>
   );
 }
