@@ -37,7 +37,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 
-from . import agents_store, checkpoints, custom_tools, env_context, events, graph, hooks, instructions, mcp, media, memory, paths, permissions, plan, providers, provider_errors, settings_store, skills
+from . import agents_store, checkpoints, custom_tools, env_context, events, graph, hooks, instructions, library, mcp, media, memory, paths, permissions, plan, providers, provider_errors, settings_store, skills, xwiki
 from .config import settings
 from .mcp_tools import build_mcp_tools
 from .tools import TOOLS
@@ -259,6 +259,10 @@ def _build_middleware(cfg: dict):
         graph_block = graph.prompt_section()
         if graph_block:
             parts.append(graph_block)
+        # 共享资料库（文件夹树）：有条目才注入，套路同上
+        lib_block = library.prompt_section()
+        if lib_block:
+            parts.append(lib_block)
         # 运行在哪个供应商的哪个模型上：模型自报身份时不该按训练数据臆测
         who = providers.prompt_section()
         if who:

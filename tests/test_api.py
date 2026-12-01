@@ -20,12 +20,15 @@ def test_health_and_status():
     # （files_glob / todo_write / job_list / job_output / job_kill）+ P1 批次 3 个
     # （load_skill / enter_plan_mode / exit_plan_mode）+ read_image = 21
     # + 知识图谱 5 个（graph_schema / search / node / neighbors / query）= 26；
+    # + 资料库 4 个（library_tree / search / read / manage）+ XWiki 2 个 = 32；
     # MCP 工具在测试进程里通常没配，不计数
     names = set(st["tools"])
-    assert len(st["tools"]) == 26 and "task" in names
+    assert len(st["tools"]) == 32 and "task" in names
     assert {"files_glob", "todo_write", "job_list", "job_output", "job_kill"} <= names
     assert {"load_skill", "enter_plan_mode", "exit_plan_mode", "read_image"} <= names
     assert {"graph_schema", "graph_search", "graph_node", "graph_neighbors", "graph_query"} <= names
+    assert {"library_tree", "library_search", "library_read", "library_manage",
+            "wiki_read", "wiki_write"} <= names
     assert "ready" in st  # 取代旧的 offline：现在只报告 key 是否就绪
     # 数据自洽：任何"分组存在但 workspace 对不上"的会话都是 bug
     assert st["integrity"] == []

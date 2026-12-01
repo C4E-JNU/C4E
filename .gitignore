@@ -28,3 +28,4 @@ workspace/**/.c4e/
 .tmp/
 .tmpt/
 .tmp_*
+frp/

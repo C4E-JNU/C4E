@@ -93,6 +93,14 @@ rd /s /q c:""",
     "web.maxResults": 8,
     "web.fetchBytes": 1500000,
 
+    # XWiki（实验室 wiki，搬自老项目 C4EAI 的 xwiki_tools.py）
+    # baseUrl/user/wiki 是老项目实测值；密码不落代码——留空时回退读
+    # 环境变量 XWIKI_PASS，或在本页填一次（只存本机 SQLite）。
+    "xwiki.baseUrl": "http://172.24.108.138:8090",
+    "xwiki.user": "HaiqiangXie",
+    "xwiki.password": "",
+    "xwiki.wiki": "xwiki",
+
     # 模型
     "model.name": settings.model.split(":", 1)[-1],
     "model.temperature": 0.0,
@@ -306,6 +314,25 @@ SCHEMA: list[dict[str, Any]] = [
         "key": "web.fetchBytes", "group": "web", "kind": "int",
         "label": "网页抓取上限", "min": 100000, "max": 5000000, "step": 100000, "unit": "字节",
         "desc": "只抓公开 HTTP(S)，私有/环回地址会被拒绝（SSRF 防护）。",
+    },
+    # XWiki
+    {
+        "key": "xwiki.baseUrl", "group": "xwiki", "kind": "text",
+        "label": "XWiki 地址",
+        "desc": "REST 根地址（不含 /rest）。留空 = 不启用 XWiki 工具。",
+    },
+    {
+        "key": "xwiki.user", "group": "xwiki", "kind": "text",
+        "label": "用户名", "desc": "XWiki 账号（大小写敏感，老项目实测）。",
+    },
+    {
+        "key": "xwiki.password", "group": "xwiki", "kind": "text", "advanced": True,
+        "label": "密码",
+        "desc": "只存本机 SQLite；留空时回退读环境变量 XWIKI_PASS。",
+    },
+    {
+        "key": "xwiki.wiki", "group": "xwiki", "kind": "text", "advanced": True,
+        "label": "Wiki 名", "desc": "默认 xwiki（主 wiki）。",
     },
     # 模型
     {

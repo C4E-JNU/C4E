@@ -58,6 +58,7 @@ from app import agents_store, auth, custom_tools, mcp, settings_store, skills, s
 from app import providers
 from app import compact, env_context, instructions, provider_errors
 from app.agent import get_agent, last_finish_reason, rebuild_thread_from_events, reset_finish_reason, stream_events
+from app import library, tunnel
 from app.config import settings
 from app.scheduler import execute as run_automation, next_run_ts, scheduler_loop
 from app import tools as tools_module
@@ -943,6 +944,68 @@ def get_settings():
 def settings_schema():
     """参数清单：前端按 schema 渲染，不再硬编码每一行。"""
     return settings_store.describe()
+
+
+# ---------------- 资料库（文件夹树，搬自老项目 folder_tree.py） ----------------
+
+@app.get("/api/library")
+def library_tree():
+    """整棵资料库树：文件夹（path/depth/intro）+ 每层条目数 + 缩进文本。"""
+    return library.tree()
+
+
+@app.get("/api/library/entry")
+def library_entry_get(id: str):
+    return library.read_entry(id)
+
+
+@app.put("/api/library/entry")
+async def library_entry_put(request: Request):
+    """新建 / 更新条目。带 id 就是更新，不带就是新建。"""
+    body = await request.json()
+    if body.get("id"):
+        return library.update_entry(
+            str(body["id"]),
+            title=body.get("title"),
+            content=body.get("content"),
+            folder_id=body.get("folderId"),
+        )
+    return library.create_entry(
+        str(body.get("title") or ""), str(body.get("content") or ""),
+        str(body.get("folderId") or ""),
+    )
+
+
+@app.delete("/api/library/entry")
+def library_entry_delete(id: str):
+    return library.delete_entry(id)
+
+
+# ---------------- 远程访问隧道（frp，搬自老项目 tunnel.py） ----------------
+
+@app.get("/api/tunnel")
+def tunnel_status():
+    """隧道状态 + 配置（token 打码）+ frpc 是否就位。"""
+    return tunnel.status()
+
+
+@app.put("/api/tunnel")
+async def tunnel_update(request: Request):
+    body = await request.json()
+    tunnel.save_config(body or {})
+    return tunnel.status()
+
+
+@app.post("/api/tunnel/start")
+def tunnel_start():
+    tunnel.start()
+    return tunnel.status()
+
+
+@app.post("/api/tunnel/stop")
+def tunnel_stop():
+    tunnel.stop()
+    return tunnel.status()
 
 
 @app.put("/api/settings")

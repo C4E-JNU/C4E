@@ -91,6 +91,14 @@ RISK: dict[str, int] = {
     "graph_node": 0,
     "graph_neighbors": 0,
     "graph_query": 0,
+    # 资料库：读是纯读；管理（建/删/移）会改库，按写档处理
+    "library_tree": 0,
+    "library_search": 0,
+    "library_read": 0,
+    "library_manage": 1,
+    # XWiki：读 1（外部网络请求），写 2（改动共享 wiki，走审批）
+    "wiki_read": 1,
+    "wiki_write": 2,
     "enter_plan_mode": 0,
     "exit_plan_mode": 0,
 }

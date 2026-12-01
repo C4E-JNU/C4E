@@ -161,11 +161,14 @@ app/
   custom_tools.py  工具开关（tools.disabled）+ 自定义命令行工具（data/tools/*.json）
   workflows.py     工作流：几步子智能体串行，支持 {{input}} / {{prev}}
   graph.py         知识图谱查询：schema / 搜索 / 节点 / 邻居 / 只读 SQL（SQLite，mode=ro）
+  library.py       共享资料库：文件夹树（邻接表+物化路径+intro 导航）+ 条目 CRUD + 4 个工具（搬自老项目）
+  xwiki.py         XWiki REST 客户端：XWQL 检索 + 拆词打分 + 页面/附件读写（搬自老项目，async→sync）
+  tunnel.py        远程访问：frp 出站隧道（data/tunnel.json 配置 + pid 跨进程状态，搬自老项目）
   permissions.py   权限引擎：沙箱模式 / 审批策略 / 一次性授权 / 审计 / 工具守卫
   shell.py         受约束的命令执行：拒绝列表、超时杀进程树、输出上限、密钥过滤
   web.py           联网：搜索（Bing RSS / SearXNG / Tavily / Exa）+ 抓取（SSRF 防护）
   search.py        全局搜索：任务 / 消息 / 文件 / 分组，来源一并返回
-  tools.py         11 个 @tool + 渲染意图声明（TOOL_SPEC）
+  tools.py         11 个 @tool + 渲染意图声明（TOOL_SPEC）；图谱/资料库/XWiki 工具并入同一张表
   agent.py         create_agent 工厂 + checkpointer + 压缩中间件 + 权限守卫
   scheduler.py     定时任务（落库的 next_run，触发即建任务）
 api/
@@ -474,9 +477,37 @@ workspace/          默认工作区（分组目录建在它下面）
     编辑器，两套界面改一半还得换地方）；**左下角账户不再弹二级菜单**，点一下直接进大登录页
     （菜单只有三项，而登录/资料本来就是完整表单页），退出登录挪到个人资料页里。
 
+34. **共享资料库是文件夹树，不是扁平集合**（`app/library.py`，搬自老项目 C4EAI 的
+    `folder_tree.py`——**"老项目 ≥ 主流"的判定，不是自创**）：Open WebUI Knowledge、
+    Dify 数据集这类主流知识库全是扁平 collection，条目一多只能靠搜索硬捞。老项目参考
+    WeKnora 的 wiki_folders：邻接表（parent_id）是唯一真相、path/depth 是写入时重算的
+    缓存、**每层手写 intro 供 LLM 推理导航**（给模型的 `tree_text` 缩进版里直接带简介），
+    加上防环移动、同层重名、深度上限 5、删除永不连带条目（move_up 上移 / cascade 移到根）。
+    条目走 SQLite（本项目惯例，替代老项目的 JSON 文件）；老项目的「parse 自动解析附件」
+    不搬——本项目没有文档解析管线，条目本身就是文字。四个工具 `library_tree / search /
+    read / manage`，有条目时系统提示注入树形导航段（与图谱注入同套路，空库不注入）。
+    HTTP 端点 `GET/PUT/DELETE /api/library*` 供后续界面用。
+
+35. **XWiki 客户端整体搬运，不重写**（`app/xwiki.py`，源自老项目 `xwiki_tools.py`）：
+    里面全是踩坑实测——Solr 索引空 → 检索必须走 XWQL 直查、中文空间名转义反斜杠是
+    字面点、XWQL 只有 LIKE 没有分词 → 中文长句拆词/相邻 2-gram 做 OR 召回再抓正文
+    本地打分、填充词剔除防噪声。重写必丢这些经验，只把 async httpx 改成 sync（本项目
+    工具链路同步），配置从硬编码改为 设置 → XWiki（密码只存本机 SQLite，留空回退
+    环境变量 `XWIKI_PASS`）。两个工具 `wiki_read / wiki_write`（read 1 分 / write 2 分走审批）。
+
+36. **远程访问 = frp 出站隧道**（`app/tunnel.py`，搬自老项目 `tunnel.py`）：自托管远程
+    访问主流三派里，Tailscale 要装 App、Cloudflare Tunnel 国内延迟高、frp 出站隧道
+    （手机 → 服务器固定地址 → frps → 本机 frpc 连出 → 本机服务）在有 frps 服务器时
+    是国内自托管最普及的正解，且本机不监听 0.0.0.0、不用动防火墙。配置在
+    `data/tunnel.json`（gitignore，token 不进 git；接口回传时 token 恒打码），
+    frpc.exe 在项目根 `frp/`（也 gitignore，从 frp release 下载）。接口
+    `GET/PUT /api/tunnel` + `POST /api/tunnel/start|stop`；pid 文件让任何进程都能问
+    真实状态。**安全前提**：开隧道 = 服务暴露到服务器所在网段，先把 设置 → 常规
+    「必须登录」打开。
+
 ## 当前能力边界
 
-已落地：21 个工具 + 意图化工具卡（含 todo_write 任务清单、files_glob、read_image 图片 OCR、后台任务三件套 job_list/output/kill、shell_run 后台参数）、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
+已落地：32 个工具 + 意图化工具卡（含 todo_write 任务清单、files_glob、read_image 图片 OCR、后台任务三件套 job_list/output/kill、shell_run 后台参数）、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
 产物双源、三层记忆与全参数上下文配置、**上下文七项（手动压缩、分层裁剪前置、时间+目录+git 运行时注入、AGENTS.md 链式加载、占用明细 breakdown、截断自动续写、撞窗口自动救场）**、权限三档 + 审批 + 审计、命令执行与拒绝列表、
 联网搜索（带来源）与安全抓取、全局搜索、定时任务、MCP 客户端（stdio/HTTP + 审批）、
 子智能体（task 工具 + 实时面板 + 自定义代理清单：提示词/工具白名单与排除/模型/步数/颜色/用户级与分组级作用域）、
@@ -489,6 +520,8 @@ Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测
 自由度四项（工具开关与分组批量、自定义命令行工具、技能增删改、工作流串行流水线）、
 知识图谱查询（TruthCross 46k 节点 / 101k 边，schema + 搜索 + 节点 + 邻居 + 只读 SQL 五个只读工具）、
 明暗 × 7 种强调色主题、左侧栏自定义入口（勾选 / 上下排序，点一下直达对应设置页；用户特化）、
+共享资料库（文件夹树 + intro 导航，搬自老项目）、XWiki 集成（XWQL 检索 + 页面/附件读写）、
+frp 远程访问隧道（手机经服务器固定地址登录，配置打码 + gitignore 隔离）、
 全屏设置、桌面端、单镜像部署。
 
 尚未落地（按优先级）：终端 PTY（WebSocket）。
@@ -499,7 +532,7 @@ Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 165 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 185 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 

@@ -30,7 +30,7 @@ from pathlib import Path
 
 from langchain_core.tools import tool
 
-from . import context, graph, jobs, mcp_tools, permissions, present, shell, skills, web
+from . import context, graph, jobs, library, mcp_tools, permissions, present, shell, skills, web, xwiki
 from . import plan as plan_mode
 from .paths import current_cwd, resolve_in
 
@@ -536,6 +536,9 @@ TOOLS = [
     web_search, web_fetch, present_file,
     # 知识图谱（TruthCross）：只读查询工具，定义在 graph.py，这里并入同一张工具表
     *graph.TOOLS,
+    # 共享资料库（文件夹树，搬自老项目）与 XWiki 客户端（实验室 wiki）
+    *library.TOOLS,
+    *xwiki.TOOLS,
 ]
 
 # 渲染意图：前端按这个分发卡片，不按工具名
@@ -570,9 +573,10 @@ def describe_tools() -> list[dict[str, str]]:
     """
     out: list[dict[str, str]] = []
     for t in TOOLS:
-        # 图谱工具的渲染意图在 graph.py 里声明（模块内聚），这里合并查找
-        spec = TOOL_SPEC.get(t.name) or graph.SPEC.get(t.name) or {
-            "label": t.name, "intent": "generic", "hint": ""}
+        # 图谱 / 资料库 / XWiki 的渲染意图在各自模块里声明（模块内聚），这里合并查找
+        spec = (TOOL_SPEC.get(t.name) or graph.SPEC.get(t.name)
+                or library.SPEC.get(t.name) or xwiki.SPEC.get(t.name) or {
+            "label": t.name, "intent": "generic", "hint": ""})
         out.append(
             {
                 "name": t.name,

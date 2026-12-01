@@ -131,13 +131,14 @@ def breakdown(session_id: str, group_id: str | None, values: dict,
     成本高于收益（且各 provider 的封装开销不同），这里不列，用 note 说明。
     所有数字都是估算（见 count_tokens），用于"哪一块大"已经足够。
     """
-    from . import events, graph, instructions, providers, skills
+    from . import events, graph, instructions, library, providers, skills
     from .config import settings
     from .paths import current_cwd
 
     base = count_tokens(settings.system_prompt) + count_tokens(str(values.get("prompt.append") or ""))
     sys_block = base
-    for chunk in (providers.prompt_section(), skills.prompt_section(), graph.prompt_section()):
+    for chunk in (providers.prompt_section(), skills.prompt_section(),
+                  graph.prompt_section(), library.prompt_section()):
         sys_block += count_tokens(chunk or "")
     conv = 0
     try:

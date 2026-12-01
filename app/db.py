@@ -124,6 +124,31 @@ CREATE TABLE IF NOT EXISTS automations (
     next_run      REAL NOT NULL,
     created_at    REAL NOT NULL
 );
+
+-- 共享资料库：文件夹树 + 条目。搬自老项目 C4EAI 的 folder_tree.py（用户特化，
+-- 见 README 关键设计）。主流知识库（Open WebUI Knowledge / Dify 数据集）是扁平
+-- 集合；这里保留 WeKnora 式层级：邻接表（parent_id）是唯一真相，path/depth 是
+-- 写入时重算的缓存，每层手写 intro 供 LLM 推理导航。
+CREATE TABLE IF NOT EXISTS library_folders (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    parent_id  TEXT NOT NULL DEFAULT '',
+    intro      TEXT NOT NULL DEFAULT '',
+    system     INTEGER NOT NULL DEFAULT 0,
+    path       TEXT NOT NULL DEFAULT '',
+    depth      INTEGER NOT NULL DEFAULT 0,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS library_entries (
+    id         TEXT PRIMARY KEY,
+    folder_id  TEXT NOT NULL DEFAULT '',
+    title      TEXT NOT NULL,
+    content    TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_lib_entries_folder ON library_entries(folder_id);
 """
 
 
