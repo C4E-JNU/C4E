@@ -149,6 +149,62 @@ CREATE TABLE IF NOT EXISTS library_entries (
     updated_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_lib_entries_folder ON library_entries(folder_id);
+
+-- 图谱库（文档图谱）：文档=节点、分类/项目=受控词表节点、关系=边。
+-- 设计对齐（README 关键设计 37）：Obsidian 式文档图谱形态 + A-MEM 式自动织网
+-- （向量召回候选 → LLM 精判）；GraphRAG 全文抽实体不搬（录入成本 36 倍，且
+-- 实体级挖掘职责已由 TruthCross 承担）。原文档保持整体不拆，chunk 层留二期。
+CREATE TABLE IF NOT EXISTS docgraph_docs (
+    id         TEXT PRIMARY KEY,
+    title      TEXT NOT NULL,
+    path       TEXT NOT NULL DEFAULT '',      -- 原文件落盘路径（空=纯文本条目）
+    digest     TEXT NOT NULL DEFAULT '',      -- 内容 sha1：幂等入库，同内容不重复建
+    text       TEXT NOT NULL DEFAULT '',      -- 解析出的全文（保持整体，永不因建图拆散）
+    summary    TEXT NOT NULL DEFAULT '',
+    keywords   TEXT NOT NULL DEFAULT '',      -- JSON array
+    vector     BLOB,                          -- 文档级 embedding（float32 数组）
+    status     TEXT NOT NULL DEFAULT 'ready', -- processing | ready | failed
+    error      TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_dg_docs_digest ON docgraph_docs(digest);
+
+-- 受控词表：分类/项目/人物节点不靠 LLM 自由发挥（Youtu-GraphRAG 验证过的做法），
+-- LLM 只能从词表里选；新节点走 docgraph_pending 提议，用户确认后才入表。
+CREATE TABLE IF NOT EXISTS docgraph_nodes (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL UNIQUE,
+    kind       TEXT NOT NULL DEFAULT 'category', -- category | project | person | topic
+    aliases    TEXT NOT NULL DEFAULT '',         -- JSON array：别名命中也算
+    system     INTEGER NOT NULL DEFAULT 0,       -- 种子节点不可删（删了图谱就散了）
+    created_at REAL NOT NULL
+);
+
+-- 边。related_to 按无向处理（查询时 src/dst 双向匹配，只存一个方向避免重复）；
+-- belongs_to 有向：文档 → 词表节点。weight 是置信度 0~1，origin 记来源。
+CREATE TABLE IF NOT EXISTS docgraph_edges (
+    id         TEXT PRIMARY KEY,
+    src        TEXT NOT NULL,
+    dst        TEXT NOT NULL,
+    kind       TEXT NOT NULL,                -- belongs_to | related_to
+    weight     REAL NOT NULL DEFAULT 1.0,
+    origin     TEXT NOT NULL DEFAULT 'auto', -- user | auto | llm
+    created_at REAL NOT NULL,
+    UNIQUE(src, dst, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_dg_edges_src ON docgraph_edges(src);
+CREATE INDEX IF NOT EXISTS idx_dg_edges_dst ON docgraph_edges(dst);
+
+-- 待审队列：低置信边与新节点提议攒在这里，用户一键批/驳（Agent Wiki 的教训：
+-- 幻觉边直接入库会复利污染；隔离待审 = 污染进不了主图）。
+CREATE TABLE IF NOT EXISTS docgraph_pending (
+    id         TEXT PRIMARY KEY,
+    kind       TEXT NOT NULL,                -- edge | node
+    payload    TEXT NOT NULL,                -- JSON：边为 {src_title,dst,kind,weight}；节点为 {name,kind,from_doc}
+    reason     TEXT NOT NULL DEFAULT '',
+    created_at REAL NOT NULL
+);
 """
 
 

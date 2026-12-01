@@ -417,3 +417,16 @@ export type ProviderTestResult = {
   detail: string;
   models?: string[];
 };
+
+// ── 图谱库（文档图谱）─────────────────────────────────────────
+export const API_URL_DG = {
+  root: `${API_BASE}/docgraph`,
+  doc: (id: string) =>
+    `${API_BASE}/docgraph/doc?id=${encodeURIComponent(id)}&withText=true`,
+  save: `${API_BASE}/docgraph/save`,
+  upload: `${API_BASE}/docgraph/upload`,
+  search: (q: string) => `${API_BASE}/docgraph/search?q=${encodeURIComponent(q)}`,
+  pending: `${API_BASE}/docgraph/pending`,
+  retry: `${API_BASE}/docgraph/retry`,
+  remove: `${API_BASE}/docgraph/delete`,
+};

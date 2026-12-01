@@ -30,7 +30,7 @@ from pathlib import Path
 
 from langchain_core.tools import tool
 
-from . import context, graph, jobs, library, mcp_tools, permissions, present, shell, skills, web, xwiki
+from . import context, docgraph, graph, jobs, library, mcp_tools, permissions, present, shell, skills, web, xwiki
 from . import plan as plan_mode
 from .paths import current_cwd, resolve_in
 
@@ -539,6 +539,8 @@ TOOLS = [
     # 共享资料库（文件夹树，搬自老项目）与 XWiki 客户端（实验室 wiki）
     *library.TOOLS,
     *xwiki.TOOLS,
+    # 图谱库（文档图谱）：文档=节点、受控词表、自动织边
+    *docgraph.TOOLS,
 ]
 
 # 渲染意图：前端按这个分发卡片，不按工具名
@@ -575,7 +577,8 @@ def describe_tools() -> list[dict[str, str]]:
     for t in TOOLS:
         # 图谱 / 资料库 / XWiki 的渲染意图在各自模块里声明（模块内聚），这里合并查找
         spec = (TOOL_SPEC.get(t.name) or graph.SPEC.get(t.name)
-                or library.SPEC.get(t.name) or xwiki.SPEC.get(t.name) or {
+                or library.SPEC.get(t.name) or xwiki.SPEC.get(t.name)
+                or docgraph.SPEC.get(t.name) or {
             "label": t.name, "intent": "generic", "hint": ""})
         out.append(
             {

@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -56,7 +56,7 @@ from app import checkpoints, context as ctx_util, hooks
 from app import db, events, media, memory, ocr, paths, present, permissions, search, snapshot, web
 from app import agents_store, auth, custom_tools, mcp, settings_store, skills, subagent, workflows
 from app import providers
-from app import compact, env_context, instructions, provider_errors
+from app import compact, docgraph, env_context, instructions, provider_errors
 from app.agent import get_agent, last_finish_reason, rebuild_thread_from_events, reset_finish_reason, stream_events
 from app import library, tunnel
 from app.config import settings
@@ -979,6 +979,110 @@ async def library_entry_put(request: Request):
 @app.delete("/api/library/entry")
 def library_entry_delete(id: str):
     return library.delete_entry(id)
+
+
+# ---------------- 图谱库（文档图谱：文档=节点、受控词表、自动织边） ----------------
+
+@app.get("/api/docgraph")
+def docgraph_view():
+    """整图投影（前端力导向画布）：文档/词表节点/边 + 待审计数。"""
+    view = docgraph.graph_view()
+    view["pendingCount"] = docgraph.list_pending()["count"]
+    return view
+
+
+@app.get("/api/docgraph/doc")
+def docgraph_doc(id: str, withText: bool = False):
+    return docgraph.get_doc(id, with_text=withText)
+
+
+@app.post("/api/docgraph/save")
+async def docgraph_save(request: Request):
+    """纯文本入库（界面粘贴 / 智能体转存）。后台解析织边，立刻返回文档 id。"""
+    body = await request.json()
+    r = docgraph.begin_doc(
+        str(body.get("title") or ""), str(body.get("text") or ""),
+        str(body.get("path") or ""))
+    if r.get("error"):
+        raise HTTPException(400, r["error"])
+    if not r.get("dup"):
+        docgraph_ingest_spawn(r["id"])
+    return r
+
+
+@app.post("/api/docgraph/upload")
+async def docgraph_upload(file: UploadFile = File(...)):
+    """原文件上传：落盘保存原件（图谱库只做索引，永不改动原件），后台解析。"""
+    from app.config import settings as cfg
+
+    name = Path(file.filename or "未命名").name or "未命名"
+    folder = Path(cfg.data_dir) / "docgraph_files"
+    folder.mkdir(parents=True, exist_ok=True)
+    dest = folder / f"{uuid.uuid4().hex[:8]}_{name}"
+    dest.write_bytes(await file.read())
+    r = docgraph.begin_doc(name, "", str(dest))
+    if r.get("error"):
+        raise HTTPException(400, r["error"])
+    if not r.get("dup"):
+        docgraph_ingest_spawn(r["id"])
+    return {**r, "stored": str(dest)}
+
+
+@app.get("/api/docgraph/search")
+def docgraph_search(q: str, limit: int = 8):
+    return docgraph.search(q, limit)
+
+
+@app.get("/api/docgraph/pending")
+def docgraph_pending():
+    return docgraph.list_pending()
+
+
+@app.post("/api/docgraph/pending")
+async def docgraph_pending_act(request: Request):
+    """待审处置：{id, action: confirm|reject}。"""
+    body = await request.json()
+    fn = docgraph.confirm_pending if body.get("action") == "confirm" else docgraph.reject_pending
+    r = fn(str(body.get("id") or ""))
+    if r.get("error"):
+        raise HTTPException(400, r["error"])
+    return r
+
+
+@app.get("/api/docgraph/lint")
+def docgraph_lint():
+    return docgraph.lint()
+
+
+@app.post("/api/docgraph/retry")
+async def docgraph_retry(request: Request):
+    """失败文档重试：清掉 failed 态重新起线程。"""
+    body = await request.json()
+    doc_id = str(body.get("id") or "")
+    doc = docgraph.get_doc(doc_id)
+    if not doc.get("id"):  # get_doc 的 error 列被复用作备注，只以有无 id 判存在
+        raise HTTPException(404, str(doc.get("error") or "文档不存在"))
+    with db.connect() as conn:
+        conn.execute(
+            "UPDATE docgraph_docs SET status='processing', error='' WHERE id=?", (doc_id,))
+    docgraph_ingest_spawn(doc_id)
+    return {"status": "ok", "id": doc_id}
+
+
+@app.post("/api/docgraph/delete")
+async def docgraph_delete(request: Request):
+    body = await request.json()
+    r = docgraph.delete_doc(str(body.get("id") or ""))
+    if r.get("error"):
+        raise HTTPException(404, r["error"])
+    return r
+
+
+def docgraph_ingest_spawn(doc_id: str) -> None:
+    """延迟导入起后台线程（避免 api 层直接依赖 ingest 内部）。"""
+    from app import docgraph_ingest
+
+    docgraph_ingest.spawn(doc_id)
 
 
 # ---------------- 远程访问隧道（frp，搬自老项目 tunnel.py） ----------------

@@ -96,6 +96,12 @@ RISK: dict[str, int] = {
     "library_search": 0,
     "library_read": 0,
     "library_manage": 1,
+    # 图谱库：读 0；save 会起后台线程写库+调模型 1；manage 改词表/删文档 1
+    "dgraph_search": 0,
+    "dgraph_read": 0,
+    "dgraph_neighbors": 0,
+    "dgraph_save": 1,
+    "dgraph_manage": 1,
     # XWiki：读 1（外部网络请求），写 2（改动共享 wiki，走审批）
     "wiki_read": 1,
     "wiki_write": 2,

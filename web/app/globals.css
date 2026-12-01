@@ -228,6 +228,48 @@
 }
 
 /* ---------- ZCode dark token（原样） ---------- */
+/* 图谱库画布用的系列色（GraphView 从 canvas 里读不到 CSS 变量，运行时取计算值）：
+   1 蓝=文档 2 青=分类 4 紫=项目 5 粉=人物 6 琥珀=主题 8 红=失败 9 灰=related_to 边 */
+:root {
+  --viz-series-1: #4aa8d8;
+  --viz-series-2: #4fc9bd;
+  --viz-series-4: #9d8df1;
+  --viz-series-5: #e08bb1;
+  --viz-series-6: #d9a44a;
+  --viz-series-8: #d97b7b;
+  --viz-series-9: #8a8f98;
+}
+/* 图谱库画布用的系列色（GraphView 从 canvas 里读不到 CSS 变量，运行时取计算值）：
+   1 蓝=文档 2 青=分类 4 紫=项目 5 粉=人物 6 琥珀=主题 8 红=失败 9 灰=related_to 边 */
+:root {
+  --viz-series-1: #4aa8d8;
+  --viz-series-2: #4fc9bd;
+  --viz-series-4: #9d8df1;
+  --viz-series-5: #e08bb1;
+  --viz-series-6: #d9a44a;
+  --viz-series-8: #d97b7b;
+  --viz-series-9: #8a8f98;
+}
+:root[data-theme="dark"] {
+  --viz-series-1: #5fb5e0;
+  --viz-series-2: #5fd4c8;
+  --viz-series-4: #a99cf5;
+  --viz-series-5: #e89cc0;
+  --viz-series-6: #e2b25c;
+  --viz-series-8: #e28c8c;
+  --viz-series-9: #99a0aa;
+}
+
+:root[data-theme="dark"] {
+  --viz-series-1: #5fb5e0;
+  --viz-series-2: #5fd4c8;
+  --viz-series-4: #a99cf5;
+  --viz-series-5: #e89cc0;
+  --viz-series-6: #e2b25c;
+  --viz-series-8: #e28c8c;
+  --viz-series-9: #99a0aa;
+}
+
 :root[data-theme="dark"] {
   color-scheme: dark;
   --color-background: #161616;
@@ -4119,3 +4161,93 @@ body.fw-resizing, body.fw-resizing * { user-select: none !important; }
 
 /* 上下移动按钮复用 chevronDown，上箭头靠翻转 */
 .flip-up { transform: scaleY(-1); }
+
+/* ============================================================
+   图谱库视图（文档图谱）：力导向画布 + 右侧详情/待审
+   节点颜色在组件里读 --viz-series-*（画布拿不到 CSS 变量需解析），
+   这里只管布局与卡片。
+   ============================================================ */
+.dg-root {
+  position: fixed; inset: 0; z-index: 120;
+  display: flex; flex-direction: column;
+  background: var(--color-background);
+}
+.dg-toolbar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 0.5px solid var(--color-border);
+}
+.dg-toolbar > b { font-size: 14px; font-weight: 500; }
+.dg-close {
+  width: 26px; height: 26px; display: grid; place-items: center;
+  border-radius: var(--radius-md);
+  color: var(--color-foreground-subtle);
+}
+.dg-close:hover { background: var(--color-hover); color: var(--color-foreground); }
+.dg-stats { font-size: 12px; color: var(--color-foreground-subtlest); }
+.dg-search { flex: 1; max-width: 380px; }
+.dg-search input {
+  width: 100%; height: 30px; padding: 0 10px;
+  border: 0.5px solid var(--color-border); border-radius: var(--radius-md);
+  background: var(--color-surface); font-size: 12.5px;
+}
+.dg-upload { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.dg-body { flex: 1; display: flex; min-height: 0; }
+.dg-canvas { flex: 1; min-width: 0; position: relative; }
+.dg-side {
+  width: 340px; flex: none;
+  display: flex; flex-direction: column;
+  border-left: 0.5px solid var(--color-border);
+  background: var(--color-card);
+}
+.dg-tabs {
+  display: flex; gap: 2px; padding: 8px 10px 0;
+  border-bottom: 0.5px solid var(--color-border);
+}
+.dg-tabs button {
+  padding: 6px 12px; font-size: 12.5px;
+  color: var(--color-foreground-subtle);
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+.dg-tabs button.on {
+  color: var(--color-foreground);
+  background: var(--color-surface);
+  border: 0.5px solid var(--color-border); border-bottom: none;
+}
+.dg-info, .dg-pending { flex: 1; overflow-y: auto; padding: 12px; }
+.dg-hint { font-size: 12px; line-height: 1.7; color: var(--color-foreground-subtlest); }
+.dg-dot {
+  display: inline-block; width: 9px; height: 9px; border-radius: 50%;
+  margin: 0 4px 0 8px; vertical-align: middle;
+}
+.dg-dot.blue { background: var(--viz-series-1); }
+.dg-dot.teal { background: var(--viz-series-2); }
+.dg-dot.purple { background: var(--viz-series-4); }
+.dg-card { display: flex; flex-direction: column; gap: 8px; }
+.dg-title { font-size: 14px; font-weight: 500; line-height: 1.4; }
+.dg-badge {
+  align-self: flex-start; padding: 1px 8px; border-radius: 999px;
+  font-size: 11px;
+}
+.dg-badge.ready { background: var(--status-success-surface); color: var(--status-success); }
+.dg-badge.processing { background: var(--status-info-surface); color: var(--status-info); }
+.dg-badge.failed { background: var(--status-danger-surface); color: var(--status-danger); }
+.dg-err { font-size: 12px; line-height: 1.6; color: var(--status-danger); }
+.dg-summary { font-size: 12.5px; line-height: 1.7; color: var(--color-foreground-subtle); }
+.dg-kws { display: flex; flex-wrap: wrap; gap: 6px; }
+.dg-actions { display: flex; gap: 8px; }
+.dg-actions .pv-btn.danger { color: var(--status-danger); }
+.dg-path { font-size: 11px; color: var(--color-foreground-subtlest); word-break: break-all; }
+.dg-text {
+  max-height: 320px; overflow-y: auto; padding: 10px;
+  border: 0.5px solid var(--color-border); border-radius: var(--radius-md);
+  background: var(--color-surface);
+  font-size: 12px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+}
+.dg-prow {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px; margin-bottom: 8px;
+  border: 0.5px solid var(--color-border); border-radius: var(--radius-lg);
+}
+.dg-pk { font-size: 12px; font-weight: 500; color: var(--status-warning); }
+.dg-preason { font-size: 12px; line-height: 1.6; color: var(--color-foreground-subtle); }

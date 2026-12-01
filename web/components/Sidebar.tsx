@@ -36,6 +36,8 @@ type Props = {
   onMoveTask: (taskId: string, groupId: string) => void;
   onOpenSettings: (section?: string) => void;
   onOpenSearch: () => void;
+  /** 图谱库是主界面级视图（不是设置页），固定入口（2026-12-02 新增） */
+  onOpenGraph: () => void;
   /**
    * 钉在左侧的栏目 id（用户特化，2026-12-01：设置里可自定义）。
    * 顺序即渲染顺序；id 在 settingsNav 里查不到就跳过（旧配置容错）。
@@ -77,6 +79,7 @@ const ICON = {
   dots: S("M6 12h.01M12 12h.01M18 12h.01"),
   restore: S("M4 10a8 8 0 1 1 2.3 5.7M4 4v6h6"),
   chevron: S("M9 6l6 6-6 6"),
+  graph: S("M5 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM5 21a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM19 14a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM6.7 6.2l10.6 6M6.5 17.8l10.8-6"),
 };
 
 type MenuState =
@@ -99,7 +102,7 @@ export default function Sidebar({
   sessions, archived, groups, activeId, timeLabel, onActivate, onNewTask,
   onNewTaskInGroup, onRename, onPin, onArchive, onRestore, onDelete,
   onGroupOpenFolder, onGroupRename, onGroupPin, onGroupRemove, onMoveTask,
-  onOpenSettings, onOpenSearch, navPinned, me, onAuth,
+  onOpenSettings, onOpenSearch, onOpenGraph, navPinned, me, onAuth,
   offline, onRetry, ready,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -335,6 +338,10 @@ export default function Sidebar({
           <span className="q-ico">{ICON.search}</span>
           <span>搜索</span>
           <kbd>Ctrl+K</kbd>
+        </button>
+        <button className="q-row" onClick={onOpenGraph}>
+          <span className="q-ico">{ICON.graph}</span>
+          <span>图谱库</span>
         </button>
         {navPinned.map((id) => {
           const it = SECTION_BY_ID[id];

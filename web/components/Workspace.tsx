@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import type { UIMessage } from "ai";
 import { API_BASE, API_URL } from "./api";
 import type { ContextInfo, ToolSpec } from "./api";
+import GraphView from "./GraphView";
 import Sidebar from "./Sidebar";
 import ChatView from "./ChatView";
 import TracePanel, { type SideTab } from "./TracePanel";
@@ -52,6 +53,7 @@ export default function Workspace() {
   const [sidePaneOpen, setSidePaneOpen] = useState(true);
   const [sideTab, setSideTab] = useState<SideTab>("产物");
   const [searchOpen, setSearchOpen] = useState(false);
+  const [graphOpen, setGraphOpen] = useState(false);
   /** 草稿页选中的落点分组：只记意图，首条消息才落会话 */
   const [draftGroupId, setDraftGroupId] = useState<string | null>(null);
   /** 建会话后要自动发出的首条消息（草稿 → 会话的交接） */
@@ -372,6 +374,7 @@ export default function Workspace() {
           }}
           onOpenSettings={openSettings}
           onOpenSearch={() => setSearchOpen(true)}
+          onOpenGraph={() => setGraphOpen(true)}
           navPinned={navPinned}
           me={acct?.me ?? null}
           onAuth={(m) => { setAuthMode(m); setAuthOpen(true); }}
@@ -510,6 +513,11 @@ export default function Workspace() {
         onPick={(id) => { activate(id); setSearchOpen(false); }}
         onOpenFile={(path, root) => { setOpenFile({ path, root }); setSearchOpen(false); }}
         onNew={() => startNewTask()}
+      />
+      <GraphView
+        open={graphOpen}
+        onClose={() => setGraphOpen(false)}
+        onToast={showToast}
       />
       <SettingsPage
         open={settingsOpen}

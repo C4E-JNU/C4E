@@ -162,6 +162,8 @@ app/
   workflows.py     工作流：几步子智能体串行，支持 {{input}} / {{prev}}
   graph.py         知识图谱查询：schema / 搜索 / 节点 / 邻居 / 只读 SQL（SQLite，mode=ro）
   library.py       共享资料库：文件夹树（邻接表+物化路径+intro 导航）+ 条目 CRUD + 4 个工具（搬自老项目）
+  docgraph.py      图谱库：文档/词表/边/待审四表 + A-MEM 式织边 + BM25×语义混合检索 + 5 个工具
+  docgraph_ingest.py  入库流水线：解析层（txt/md/pdf/docx/图片 VLM 打标）+ 短/长文档两路 + 织边
   xwiki.py         XWiki REST 客户端：XWQL 检索 + 拆词打分 + 页面/附件读写（搬自老项目，async→sync）
   tunnel.py        远程访问：frp 出站隧道（data/tunnel.json 配置 + pid 跨进程状态，搬自老项目）
   permissions.py   权限引擎：沙箱模式 / 审批策略 / 一次性授权 / 审计 / 工具守卫
@@ -505,9 +507,29 @@ workspace/          默认工作区（分组目录建在它下面）
     真实状态。**安全前提**：开隧道 = 服务暴露到服务器所在网段，先把 设置 → 常规
     「必须登录」打开。
 
+37. **图谱库 = 文档级自动织网，不搬 GraphRAG**（`app/docgraph.py` + `app/docgraph_ingest.py`，
+    2026-12-02 与用户逐轮对齐后定案）。痛点是文件夹树的单 parent 装不下交叉归类
+    （一篇文章同时属于智能体/深度学习/组会），图谱里归属降级成一条 belongs_to 边。
+    三个开源项目源码核对后取各家之长：**A-MEM**（NeurIPS 2025）的笔记-召回-精判-
+    待审四步（向量召回 top-8 → LLM 精判 → ≥0.75 自动建边、低置信进待审队列，检索
+    用 BM25+语义 0.5/0.5 混合打分）；**llm_wiki**（Karpathy 范式）的 Markdown 感知
+    切块（代码块/表格永不切断、重叠对齐句边界）、长文档结构分节+关键词粗筛+Map-Reduce、
+    JSON 解析失败修复重试、processing 僵尸清扫、SHA256 幂等入库、图片 VLM 打标
+    （≤5 张成本闸）；**GraphRAG** 只取参数（chunk 1200 token/重叠 100）不取骨架——
+    它每 chunk 抽实体，200 篇实测 180 万 token，我们每篇 2 次轻调用约 5 万 token，
+    且实体级挖掘职责已由 TruthCross 图谱承担。分类走**受控词表**（种子：智能体/
+    深度学习/组会/文献/仪器），LLM 只能从词表选，词表外提议进待审——Agent Wiki 的
+    教训是幻觉直接入库会复利污染。原文档保持整体不拆（chunk 层留二期，命中挂回父
+    文档）。文档节点/词表节点/边/待审四张表存 SQLite（向量存 BLOB，万级以内暴力
+    余弦毫秒级，不引专门向量库）；fastembed 不可用自动退化关键词打分，结果如实标注。
+    工具 `dgraph_save/search/read/neighbors/manage`；前端「图谱库」视图：force-graph
+    力导向画布（UMD 产物经 webpack 打包的 ESM 版不落 DOM，实测后改走 public/vendor
+    加载）+ 节点详情卡 + 待审队列页。真实端到端验证：三篇中文文档入库，组会记录
+    自动挂上 5 个分类边（多归属正是本设计的目标场景）。
+
 ## 当前能力边界
 
-已落地：32 个工具 + 意图化工具卡（含 todo_write 任务清单、files_glob、read_image 图片 OCR、后台任务三件套 job_list/output/kill、shell_run 后台参数）、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
+已落地：37 个工具 + 意图化工具卡（含 todo_write 任务清单、files_glob、read_image 图片 OCR、后台任务三件套 job_list/output/kill、shell_run 后台参数）、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
 产物双源、三层记忆与全参数上下文配置、**上下文七项（手动压缩、分层裁剪前置、时间+目录+git 运行时注入、AGENTS.md 链式加载、占用明细 breakdown、截断自动续写、撞窗口自动救场）**、权限三档 + 审批 + 审计、命令执行与拒绝列表、
 联网搜索（带来源）与安全抓取、全局搜索、定时任务、MCP 客户端（stdio/HTTP + 审批）、
 子智能体（task 工具 + 实时面板 + 自定义代理清单：提示词/工具白名单与排除/模型/步数/颜色/用户级与分组级作用域）、
@@ -532,7 +554,7 @@ frp 远程访问隧道（手机经服务器固定地址登录，配置打码 + g
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 185 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 205 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 
