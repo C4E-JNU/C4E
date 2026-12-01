@@ -5,7 +5,7 @@ import { ACCENTS, DEFAULT_SETTINGS, applyTheme, loadSettings, type Accent, type 
 import { API_URL } from "./api";
 import type { ContextInfo, HooksState, McpState, MemoryData, MemoryLayer, ParamSpec } from "./api";
 import type { GroupMeta, SessionMeta } from "./useSessions";
-import { Icon, type IconName } from "./icons";
+import { Icon } from "./icons";
 import AutomationsSection from "./AutomationPage";
 import AgentsSection from "./AgentsSection";
 import ToolsSection from "./ToolsSection";
@@ -13,43 +13,11 @@ import SkillsSection from "./SkillsSection";
 import WorkflowsSection from "./WorkflowsSection";
 import ProvidersSection from "./ProvidersSection";
 
-export type SettingsSection =
-  | "general" | "appearance" | "models" | "shortcuts"
-  | "personalization" | "behavior" | "subagents" | "tools" | "skills" | "workflows" | "loop"
-  | "memory" | "context" | "permissions" | "web"
-  | "automations" | "mcp" | "hooks" | "usage";
+import { PINNABLE, SECTION_BY_ID, SETTINGS_ITEMS, type SettingsItem, type SettingsSection } from "./settingsNav";
 
-type Item = {
-  id: SettingsSection;
-  label: string;
-  icon: IconName;
-  desc: string;
-  group: string;
-};
-
-export const SETTINGS_ITEMS: Item[] = [
-  { id: "general", label: "常规", icon: "sliders", desc: "语言、数据目录、更新与通知", group: "基础设置" },
-  { id: "appearance", label: "界面", icon: "theme", desc: "主题、字号、消息展示", group: "基础设置" },
-  { id: "models", label: "模型设置", icon: "cpu", desc: "模型供应商、凭据与可用模型", group: "基础设置" },
-  { id: "shortcuts", label: "键盘快捷键", icon: "keyboard", desc: "命令与按键绑定", group: "基础设置" },
-
-  { id: "personalization", label: "个性化", icon: "sparkle", desc: "助手风格与自定义指令", group: "Agent 能力" },
-  { id: "behavior", label: "行为与工具", icon: "wrench", desc: "工具策略、提问与思考展示", group: "Agent 能力" },
-  { id: "subagents", label: "子智能体", icon: "sparkle", desc: "代理清单：提示词、工具边界、模型与步数上限", group: "Agent 能力" },
-  { id: "tools", label: "工具", icon: "terminal", desc: "开关任意工具，或写一个自己的命令行工具", group: "Agent 能力" },
-  { id: "skills", label: "技能", icon: "layers", desc: "新建 / 编辑 / 删除 SKILL.md 说明书", group: "Agent 能力" },
-  { id: "workflows", label: "工作流", icon: "chart", desc: "把几步子智能体任务串成一条可重跑的流水线", group: "Agent 能力" },
-  { id: "loop", label: "内核与循环", icon: "cpu", desc: "单轮步数上限；换 Loop 需要改内核（见说明）", group: "Agent 能力" },
-  { id: "memory", label: "记忆", icon: "layers", desc: "全局 / 组内 / 单次对话三层记忆，可读可改", group: "Agent 能力" },
-  { id: "context", label: "上下文与压缩", icon: "frame", desc: "窗口预算、压缩方式、大结果落盘", group: "Agent 能力" },
-  { id: "permissions", label: "权限与沙箱", icon: "shield", desc: "只读 / 工作区写入 / 完全访问，审批与命令拒绝列表", group: "Agent 能力" },
-  { id: "web", label: "搜索与网页", icon: "globe", desc: "搜索提供方、来源数量、抓取边界", group: "Agent 能力" },
-  { id: "automations", label: "自动化", icon: "sparkle", desc: "定时任务：按时间自动跑一轮，结果出现在任务列表", group: "Agent 能力" },
-  { id: "mcp", label: "插件与 MCP", icon: "link", desc: "接入外部 MCP 服务器，工具自动出现在对话里", group: "Agent 能力" },
-  { id: "hooks", label: "Hooks 钩子", icon: "wrench", desc: "会话与工具事件上挂自定义命令，项目级需审阅信任", group: "Agent 能力" },
-
-  { id: "usage", label: "使用统计", icon: "chart", desc: "请求、工具调用与额度", group: "数据与统计" },
-];
+/** 兼容旧引用：栏目表已迁到 settingsNav.ts（左侧快捷栏与这里共用一份） */
+export { SETTINGS_ITEMS };
+export type { SettingsSection };
 
 type Ext = Settings & {
   showThought: boolean;
@@ -395,6 +363,26 @@ export default function SettingsPage({
     contentRef.current?.scrollTo({ top: 0 });
   }
 
+  /**
+   * 左侧栏钉选（用户特化，2026-12-01）：勾上就加在末尾，取消就摘掉。
+   * 只动 navPinned 一个键，其它偏好原样带上——patch 写的是整份 settings。
+   */
+  function togglePin(id: string, on: boolean) {
+    const cur = s.navPinned || [];
+    if (on === cur.includes(id)) return;
+    patch({ navPinned: on ? [...cur, id] : cur.filter((x) => x !== id) });
+  }
+
+  /** 上下移动：数组顺序就是左侧栏自上而下的顺序 */
+  function movePin(id: string, dir: -1 | 1) {
+    const cur = [...(s.navPinned || [])];
+    const i = cur.indexOf(id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= cur.length) return;
+    [cur[i], cur[j]] = [cur[j], cur[i]];
+    patch({ navPinned: cur });
+  }
+
   const filtered = useMemo(() => {
     const k = q.trim().toLowerCase();
     if (!k) return SETTINGS_ITEMS;
@@ -535,6 +523,88 @@ export default function SettingsPage({
                 <Toggle on={s.showTodo} onChange={(v) => patch({ showTodo: v })} />
               </Row>
             </Card>
+          )}
+
+          {section === "nav" && (
+            <>
+              <Card title="左侧快速入口">
+                <p className="zc-note">
+                  勾选的栏目会固定在工作区左侧（顺序就是下面的顺序），点一下直接打开对应设置页。
+                  「新建任务」「搜索」始终在顶部，不占这里的位置；记忆、个性化、子智能体这类
+                  常用的，钉上去比每次进设置翻要快。
+                </p>
+                <div className="navpick">
+                  {/*
+                    已固定的排前面、按固定顺序（就是左侧栏从上到下的顺序），
+                    未固定的跟在后面。否则"改顺序"看不出效果——上下移了，
+                    行还在原地。上下箭头恒占一格，右边的开关才对得齐。
+                  */}
+                  {[
+                    ...(s.navPinned || [])
+                      .map((id) => SECTION_BY_ID[id] as SettingsItem | undefined)
+                      .filter((x): x is SettingsItem => Boolean(x)),
+                    ...PINNABLE.filter((i) => !(s.navPinned || []).includes(i.id)),
+                  ].map((it) => {
+                    const at = (s.navPinned || []).indexOf(it.id);
+                    const on = at >= 0;
+                    return (
+                      <div key={it.id} className={`navpick-row${on ? " on" : ""}`}>
+                        <span className="navpick-ico"><Icon name={it.icon} size={15} /></span>
+                        <span className="navpick-info">
+                          <b>{it.label}</b>
+                          <small>{it.desc}</small>
+                        </span>
+                        <span className="navpick-order">
+                          {on && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={at === 0}
+                                onClick={() => movePin(it.id, -1)}
+                                title="上移"
+                                aria-label="上移"
+                              >
+                                <Icon name="chevronDown" size={12} className="flip-up" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={at === (s.navPinned || []).length - 1}
+                                onClick={() => movePin(it.id, 1)}
+                                title="下移"
+                                aria-label="下移"
+                              >
+                                <Icon name="chevronDown" size={12} />
+                              </button>
+                            </>
+                          )}
+                        </span>
+                        <Toggle on={on} onChange={(v) => togglePin(it.id, v)} />
+                      </div>
+                    );
+                  })}
+                </div>
+              </Card>
+
+              <Card title="左侧栏效果预览">
+                <div className="navpick-preview">
+                  <span className="npv-fixed">新建任务</span>
+                  <span className="npv-fixed">搜索</span>
+                  {(s.navPinned || []).map((id) => {
+                    const it = SECTION_BY_ID[id];
+                    if (!it) return null;
+                    return (
+                      <span key={id} className="npv-item">
+                        <Icon name={it.icon} size={13} />
+                        {it.label}
+                      </span>
+                    );
+                  })}
+                  {(s.navPinned || []).length === 0 && (
+                    <span className="npv-hint">还没钉任何栏目，左侧栏只剩新建任务与搜索</span>
+                  )}
+                </div>
+              </Card>
+            </>
           )}
 
           {section === "models" && (

@@ -18,7 +18,7 @@ export type IconName =
   | "layers" | "frame" | "shield" | "globe" | "link" | "chart"
   | "chevronDown" | "chevronRight" | "chevronLeft" | "terminal" | "diff" | "search"
   | "file" | "dot" | "folder" | "close" | "copy" | "check"
-  | "listTodo" | "paperclip" | "image" | "at" | "history" | "arrowDown";
+  | "listTodo" | "paperclip" | "image" | "at" | "history" | "arrowDown" | "panel";
 
 const PATHS: Record<IconName, ReactNode> = {
   // 常规设置：三条带滑块的横线
@@ -71,6 +71,13 @@ const PATHS: Record<IconName, ReactNode> = {
       <path d="M12 3.5l8.5 4.4-8.5 4.4-8.5-4.4z" />
       <path d="M4 12.4l8 4.2 8-4.2" />
       <path d="M4 16.6l8 4.2 8-4.2" />
+    </>
+  ),
+  // 侧边栏：左侧一列 + 主区（与顶栏「展开/收起面板」同一个形状，语义统一）
+  panel: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2.5" />
+      <path d="M9.5 4v16" />
     </>
   ),
   // 上下文：取景框

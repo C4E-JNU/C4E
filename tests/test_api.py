@@ -358,6 +358,32 @@ def test_settings_schema_and_clamp(monkeypatch, tmp_path):
     assert saved["ctx.spill"] is False
 
 
+def test_ui_only_settings_persist(monkeypatch, tmp_path):
+    """
+    纯界面偏好也要落到服务端（2026-12-01 左侧栏钉选）。
+
+    这类键不在运行时参数 SCHEMA 里——它们不影响内核，只影响界面。但"换台机器
+    左侧栏就变回默认"是很烦的，所以走 db.save_settings 原样保存；同时不能污染
+    values()：那不是内核参数，混进去会让 /api/settings/schema 的自洽断言失败。
+    """
+    from app import db
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "sqlite_path", str(tmp_path / "ui.sqlite"))
+    monkeypatch.setattr(settings, "data_dir", str(tmp_path / "data"))
+    db.init_db()
+
+    pinned = ["memory", "subagents", "mcp"]
+    client.put("/api/settings", json={"settings": {"navPinned": pinned}})
+    got = client.get("/api/settings").json()
+    assert got["settings"]["navPinned"] == pinned
+    assert "navPinned" not in got["values"]
+
+    # 清空也是一个合法值：左侧栏只剩新建任务与搜索
+    client.put("/api/settings", json={"settings": {"navPinned": []}})
+    assert client.get("/api/settings").json()["settings"]["navPinned"] == []
+
+
 def test_three_layer_memory_injection(monkeypatch, tmp_path):
     """全局/组内/会话三层都能写、能读、能注入，关掉某一层就不再出现。"""
     from app import db

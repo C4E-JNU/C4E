@@ -11,6 +11,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { GroupMeta, SessionMeta } from "./useSessions";
 import type { Account } from "./AuthDialog";
+import { SECTION_BY_ID } from "./settingsNav";
+import { Icon } from "./icons";
 
 type Props = {
   sessions: SessionMeta[];
@@ -33,14 +35,16 @@ type Props = {
   /** 把任务拖到另一个分组（ZCode 的「拖动任务到此分组」） */
   onMoveTask: (taskId: string, groupId: string) => void;
   onOpenSettings: (section?: string) => void;
-  onOpenPlugins: () => void;
   onOpenSearch: () => void;
-  /** 三层记忆：打开右侧面板的「记忆」页（2026-12-01 用户要求挪到右侧栏） */
-  onOpenMemory: () => void;
-  /** 当前登录的账户（没登录就是 null）：右下角用户区展示与切换 */
+  /**
+   * 钉在左侧的栏目 id（用户特化，2026-12-01：设置里可自定义）。
+   * 顺序即渲染顺序；id 在 settingsNav 里查不到就跳过（旧配置容错）。
+   * 点这些入口一律进对应的设置页——不再有"记忆单独开右侧栏"这种分叉。
+   */
+  navPinned: string[];
+  /** 当前登录的账户（没登录就是 null）：左下角用户区展示，点一下进大登录页 */
   me?: Account | null;
   onAuth: (mode: "login" | "register" | "profile") => void;
-  onLogout: () => void;
   /** 连不上后端：给出可操作提示而不是"还没有任务" */
   offline?: boolean;
   onRetry?: () => void;
@@ -95,12 +99,10 @@ export default function Sidebar({
   sessions, archived, groups, activeId, timeLabel, onActivate, onNewTask,
   onNewTaskInGroup, onRename, onPin, onArchive, onRestore, onDelete,
   onGroupOpenFolder, onGroupRename, onGroupPin, onGroupRemove, onMoveTask,
-  onOpenSettings, onOpenPlugins, onOpenSearch, onOpenMemory, me, onAuth, onLogout,
+  onOpenSettings, onOpenSearch, navPinned, me, onAuth,
   offline, onRetry, ready,
 }: Props) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  /** 右下角账户菜单（个人信息 / 切换 / 退出） */
-  const [accountOpen, setAccountOpen] = useState(false);
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [editingGroup, setEditingGroup] = useState<string | null>(null);
@@ -322,6 +324,7 @@ export default function Sidebar({
         </span>
       </div>
 
+      {/* 新建任务 / 搜索是固定的两个入口；其余全由设置里的「侧边栏」决定（用户特化） */}
       <div className="sb-quick">
         <button className="q-row" onClick={onNewTask}>
           <span className="q-ico">{ICON.plusCircle}</span>
@@ -333,21 +336,29 @@ export default function Sidebar({
           <span>搜索</span>
           <kbd>Ctrl+K</kbd>
         </button>
-        <button className="q-row" onClick={() => onOpenSettings("automations")}>
-          <span className="q-ico">{ICON.automate}</span>
-          <span>自动化</span>
-        </button>
-        <button className="q-row" onClick={onOpenPlugins}>
-          <span className="q-ico">{ICON.plugins}</span>
-          <span>插件与 MCP</span>
-        </button>
+        {navPinned.map((id) => {
+          const it = SECTION_BY_ID[id];
+          if (!it) return null;
+          return (
+            <button
+              key={id}
+              className="q-row"
+              onClick={() => onOpenSettings(it.id)}
+              title={`${it.label}：${it.desc}`}
+            >
+              <span className="q-ico"><Icon name={it.icon} size={15} /></span>
+              <span>{it.label}</span>
+            </button>
+          );
+        })}
+        {/* 入口本身也要能被找到：钉空了就靠这一行回到设置里改回来 */}
         <button
-          className="q-row"
-          onClick={onOpenMemory}
-          title="三层记忆：全局 / 组内 / 会话，在右侧面板读写"
+          className="q-row q-custom"
+          onClick={() => onOpenSettings("nav")}
+          title="自定义左侧显示哪些栏目"
         >
-          <span className="q-ico">{ICON.layers}</span>
-          <span>记忆</span>
+          <span className="q-ico"><Icon name="sliders" size={14} /></span>
+          <span>自定义入口</span>
         </button>
       </div>
 
@@ -420,54 +431,31 @@ export default function Sidebar({
         )}
       </div>
 
-      {/* 右下角 = 用户区（2026-12-01 用户要求：设置按钮右上角已有，左下角删掉） */}
+      {/*
+        左下角用户区（2026-12-01 用户要求）：删掉小弹层，点一下直接进大的登录/注册页。
+        主流对照：WorkBuddy / VS Code 的头像点开是菜单，但这里的"菜单"只有三项，
+        而登录页是完整的表单页——两级入口没有意义，直接跳转更快。
+        已登录 → 个人资料页（同一张卡片，含退出登录）；未登录 → 登录/注册页。
+      */}
       <div className="sb-foot">
         <button
-          className={`sb-user-btn${accountOpen ? " on" : ""}`}
-          onClick={() => setAccountOpen((v) => !v)}
-          title={me ? `${me.display}（${me.name}）` : "登录或注册账户"}
+          className="sb-user-btn"
+          onClick={() => onAuth(me ? "profile" : "login")}
+          title={me ? `${me.display}（@${me.name}）· 打开个人资料` : "登录或注册账户"}
         >
           <span className={`sb-avatar${me ? "" : " anon"}`}>
-            {me ? (me.avatar || me.display.slice(0, 1) || "U") : ICON.user}
+            {me?.avatar && !/^c4e$/i.test(me.avatar.trim()) ? (
+              me.avatar.slice(0, 2)
+            ) : (
+              <img src="/c4e-icon.png?v=2" alt="" draggable={false} />
+            )}
           </span>
           <span className="sb-user">
             <b>{me ? me.display : "未登录"}</b>
-            <small>{me ? `@${me.name}` : `${groups.length} 个分组 · 点击登录`}</small>
+            <small>{me ? `@${me.name}` : "点击登录或注册"}</small>
           </span>
           <span className={`sb-dot${ready ? "" : " off"}`} title={ready ? "已连接" : "未连接"} />
         </button>
-
-        {accountOpen && (
-          <div className="sb-account-menu">
-            {me ? (
-              <>
-                <div className="sam-head">
-                  <b>{me.display}</b>
-                  <small>@{me.name}</small>
-                </div>
-                <button onClick={() => { setAccountOpen(false); onAuth("profile"); }}>
-                  {ICON.pencil}个人资料
-                </button>
-                <button onClick={() => { setAccountOpen(false); onAuth("login"); }}>
-                  {ICON.user}切换账户
-                </button>
-                <button className="danger" onClick={() => { setAccountOpen(false); onLogout(); }}>
-                  {ICON.restore}退出登录
-                </button>
-              </>
-            ) : (
-              <>
-                <button onClick={() => { setAccountOpen(false); onAuth("login"); }}>
-                  {ICON.user}登录
-                </button>
-                <button onClick={() => { setAccountOpen(false); onAuth("register"); }}>
-                  {ICON.plusCircle}注册账户
-                </button>
-                <div className="sam-note">账户只存在本机，用来区分使用者和署名。</div>
-              </>
-            )}
-          </div>
-        )}
       </div>
 
       {menu && (

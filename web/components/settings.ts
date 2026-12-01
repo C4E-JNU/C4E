@@ -51,12 +51,20 @@ export type Settings = {
   fontScale: number;
   model: string;
   permission: "full" | "ask";
+  /**
+   * 固定在工作区左侧的栏目 id（用户特化，2026-12-01）。
+   * 主流侧栏是写死的几项；这里让用户自己选进主界面的入口。
+   * 存服务端 settings 表（键名不在运行时参数 SCHEMA 里，走 db.save_settings 原样保存），
+   * 换设备也跟人走。
+   */
+  navPinned: string[];
 };
 
 const KEY = "c4e.settings.v1";
 export const DEFAULT_SETTINGS: Settings = {
   // model 只留着兼容旧的 localStorage 结构，界面不再用它（真状态在 /api/status）
   theme: "light", accent: "mono", fontScale: 1, model: "", permission: "full",
+  navPinned: ["automations", "mcp", "memory"],
 };
 
 export function loadSettings(): Settings {

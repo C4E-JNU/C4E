@@ -33,7 +33,12 @@ export type AuthState = {
 
 export type AuthMode = "login" | "register" | "profile";
 
-const AVATARS = ["C4E", "海", "星", "叶", "光", "风"];
+/**
+ * 头像候选：`c4e` 是一个特殊值，渲染成品牌 icon 图片而不是文字。
+ * 之前默认头像写的是字符串 "C4E"，在 24px 的头像框里就是三个挤扁的字母——
+ * 用户明确要求"不要随便写个 c4e"，用官方 icon。
+ */
+const AVATARS = ["c4e", "海", "星", "叶", "光", "风"];
 
 export default function AuthDialog({
   open,
@@ -42,6 +47,7 @@ export default function AuthDialog({
   onMode,
   onClose,
   onDone,
+  onLogout,
   gate,
 }: {
   open: boolean;
@@ -50,6 +56,8 @@ export default function AuthDialog({
   onMode: (m: AuthMode) => void;
   onClose: () => void;
   onDone: (s: AuthState) => void;
+  /** 退出登录：菜单弹层删掉后，退出入口挪到个人资料页（主流也是这么放的） */
+  onLogout?: () => void;
   /** 强制登录时的整页形态：没有关闭按钮，背景也不透明 */
   gate?: boolean;
 }) {
@@ -57,7 +65,7 @@ export default function AuthDialog({
   const [pwd, setPwd] = useState("");
   const [pwd2, setPwd2] = useState("");
   const [display, setDisplay] = useState("");
-  const [avatar, setAvatar] = useState("C4E");
+  const [avatar, setAvatar] = useState("c4e");
   const [oldPwd, setOldPwd] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -74,7 +82,9 @@ export default function AuthDialog({
     setOldPwd("");
     if (mode === "profile" && me) {
       setDisplay(me.display);
-      setAvatar(me.avatar || "C4E");
+      // 老账户存的是 "C4E" 字面量：归一化成图标值，别把三个字母又画回来
+      const av = (me.avatar || "").trim();
+      setAvatar(!av || /^c4e$/i.test(av) ? "c4e" : av);
     } else {
       setDisplay("");
       setName("");
@@ -158,7 +168,8 @@ export default function AuthDialog({
     >
       <form className="auth-card" onSubmit={submit}>
         <div className="auth-head">
-          <span className="auth-logo">C4E</span>
+          {/* 品牌位用官方 icon（48px 原图按 34px 显示，1x 下不糊），不再用文字 "C4E" 顶替 */}
+          <img className="auth-logo" src="/c4e-icon.png?v=2" alt="C4E" draggable={false} />
           <div>
             <b>{title}</b>
             <small>
@@ -212,8 +223,9 @@ export default function AuthDialog({
                     type="button"
                     className={`auth-av${avatar === a ? " on" : ""}`}
                     onClick={() => setAvatar(a)}
+                    title={a === "c4e" ? "C4E 官方图标" : a}
                   >
-                    {a}
+                    {a === "c4e" ? <img src="/c4e-icon.png?v=2" alt="C4E" draggable={false} /> : a}
                   </button>
                 ))}
               </div>
@@ -287,6 +299,17 @@ export default function AuthDialog({
         {gate && (
           <button type="button" className="auth-unlock" onClick={unlock}>
             我是本机用户，关掉"必须登录"
+          </button>
+        )}
+
+        {me && mode === "profile" && onLogout && (
+          <button
+            type="button"
+            className="auth-logout"
+            onClick={() => { onLogout(); onClose(); }}
+            title="只清掉登录态，会话、记忆、工作区文件都不动"
+          >
+            退出登录
           </button>
         )}
 

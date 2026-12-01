@@ -13,7 +13,7 @@ import SearchPalette from "./SearchPalette";
 import DraftGroupPicker from "./DraftGroupPicker";
 import MemoryQuick from "./MemoryQuick";
 import AuthDialog, { type AuthMode, type AuthState } from "./AuthDialog";
-import { applyTheme, loadSettings } from "./settings";
+import { applyTheme, loadSettings, DEFAULT_SETTINGS } from "./settings";
 import { useSessions } from "./useSessions";
 import type { GroupMeta } from "./useSessions";
 import { Icon } from "./icons";
@@ -63,6 +63,8 @@ export default function Workspace() {
   const [history, setHistory] = useState<{ id: string; messages: UIMessage[] } | null>(null);
   const [toolSpecs, setToolSpecs] = useState<ToolSpec[]>([]);
   const [ctxInfo, setCtxInfo] = useState<ContextInfo | null>(null);
+  /** 左侧栏钉住的栏目（设置里改，这里只消费）：localStorage 先点亮，服务端为准 */
+  const [navPinned, setNavPinned] = useState<string[]>(DEFAULT_SETTINGS.navPinned);
   /** 产物面板的重取信号：一轮结束后递增 */
   const [paneRefresh, setPaneRefresh] = useState(0);
   /** 历史重载版本：断线重同步时靠它让 ChatView 重新挂载 */
@@ -110,6 +112,7 @@ export default function Workspace() {
     // 先用本地缓存点亮界面（无闪烁），再用服务端设置校正
     const s = loadSettings();
     applyTheme(s);
+    setNavPinned(Array.isArray(s.navPinned) ? s.navPinned : DEFAULT_SETTINGS.navPinned);
     fetch(API_URL.settings, { cache: "no-store" })
       .then((r) => r.json())
       .then((d: { settings?: Record<string, unknown> }) => {
@@ -118,6 +121,8 @@ export default function Workspace() {
         const merged = { ...s, ...(remote as Partial<typeof s>) };
         localStorage.setItem("c4e.settings.v1", JSON.stringify(merged));
         applyTheme(merged);
+        // 服务端才是真相：换设备/重装后左侧栏跟着回来
+        if (Array.isArray(merged.navPinned)) setNavPinned(merged.navPinned);
       })
       .catch(() => {});
 
@@ -136,6 +141,22 @@ export default function Workspace() {
       .then((r) => r.json())
       .then((d: { tools?: ToolSpec[] }) => setToolSpecs(d.tools ?? []))
       .catch(() => {});
+  }, []);
+
+  /**
+   * 设置页改了「侧边栏」要立刻反映到左侧栏，不能等刷新。
+   * SettingsPage 的 patch() 广播 c4e-settings-changed（ChatView 的显示开关也吃这条），
+   * 这里只取 navPinned，别把主题之类重复应用到 DOM 上。
+   */
+  useEffect(() => {
+    const onChanged = (e: Event) => {
+      const detail = (e as CustomEvent<{ navPinned?: unknown }>).detail;
+      const next = Array.isArray(detail?.navPinned) ? detail!.navPinned as string[] : null;
+      if (next) setNavPinned(next);
+      else setNavPinned(loadSettings().navPinned ?? DEFAULT_SETTINGS.navPinned);
+    };
+    window.addEventListener("c4e-settings-changed", onChanged);
+    return () => window.removeEventListener("c4e-settings-changed", onChanged);
   }, []);
 
   const loadAuth = useCallback(async () => {
@@ -263,11 +284,11 @@ export default function Workspace() {
     setSettingsOpen(true);
   }
 
-  /** 左侧「记忆」入口：把右侧面板打开并切到记忆页（记忆已从左侧挪走） */
-  function openMemory() {
-    setSidePaneOpen(true);
-    setSideTab("记忆");
-  }
+  /**
+   * 左侧「记忆」等入口：一律进对应的设置页（2026-12-01 用户要求）。
+   * 之前记忆点开是右侧面板的简版，和设置里的完整三层编辑器是两套界面
+   * （改一半还得换地方接着改），统一到设置里只留一套。
+   */
 
   async function openGroupFolder(g: GroupMeta) {
     try {
@@ -350,12 +371,10 @@ export default function Workspace() {
             showToast(`已移到「${g?.name || "分组"}」`);
           }}
           onOpenSettings={openSettings}
-          onOpenPlugins={() => openSettings("mcp")}
           onOpenSearch={() => setSearchOpen(true)}
-          onOpenMemory={openMemory}
+          navPinned={navPinned}
           me={acct?.me ?? null}
           onAuth={(m) => { setAuthMode(m); setAuthOpen(true); }}
-          onLogout={logout}
           offline={offline}
           onRetry={() => { void refresh().catch(() => {}); }}
           ready={ready}
@@ -473,6 +492,7 @@ export default function Workspace() {
         onMode={setAuthMode}
         onClose={() => setAuthOpen(false)}
         onDone={(d) => setAcct(d)}
+        onLogout={logout}
         gate={Boolean(acct?.required && !acct?.me)}
       />
       <FileModal

@@ -195,12 +195,13 @@ web/
     SearchPalette.tsx  全局搜索：任务/消息/文件/网页，带来源
     MemoryQuick.tsx    三层记忆快捷编辑（2026-12-01 用户要求：挂在右侧面板「记忆」页）
     AutomationPage.tsx 自动化内容区（已并入设置页，2026-12-01 用户要求）
-    settings.ts        前端本地偏好（主题/字号）
-    SettingsPage.tsx   全屏设置：15 分区 + schema 驱动参数 + 三层记忆 + 权限预设
+    settings.ts        前端本地偏好（主题/字号/左侧栏钉选）
+    settingsNav.ts     设置栏目表（设置页导航与左侧快捷入口共用一份 id/图标）
+    SettingsPage.tsx   全屏设置：16 分区 + schema 驱动参数 + 三层记忆 + 权限预设 + 侧边栏自定义
     zcode/             从 ZCode 逐字复制的 ai-elements 与 ui 原语 + shims
     SubagentPanel.tsx  子智能体面板（data-subagent 快照 → 步骤 + 报告）
     AgentsSection.tsx  自定义子智能体：清单 + 表单（提示词/工具/模型/步数/颜色/作用域）
-    ChatOutline.tsx    右缘对话历史标尺（悬停展开成可点的轮次列表）
+    ChatOutline.tsx    右缘对话历史标尺（按轮次在全文中的相对位置摆放，悬停展开成可点列表）
   THIRD_PARTY_NOTICES.md  开源组件版权声明
 desktop/           Electron 壳：拉起本地内核 + 打包配置 + PyInstaller 脚本
 scripts/
@@ -453,6 +454,26 @@ workspace/          默认工作区（分组目录建在它下面）
       读到的还是 `False`，提示静默丢失。现在由 `stream_events`（在调用方线程里被消费）
       记录最后一次 `finish_reason`，"续写用尽仍是截断"的提示才真的能发出去。
 
+32. **右缘标尺按"相对位置"摆，不是居中一簇**（`ChatOutline.tsx`，2026-12-01 修）：
+    原来的实现是 `justify-content: center` 的一列短横线——两轮对话时几个横线悬在正文
+    中间，既压字，位置也不携带任何信息（第 2 轮的标尺和第 40 轮长得一样）。现在每条
+    横线的 `top` 由该轮消息在全文中的相对位置算出（`rect 差值 + scrollTop` 除以
+    `scrollHeight`），标尺就是一张缩略图：横线在哪，这一轮就在哪；当前轮高亮，点哪条
+    滚到哪条。重算走 rAF 合并且挂 `ResizeObserver`——流式输出时内容高度一直在变，
+    只监听 scroll 会漏。位置夹在 1%–99%，贴边的横线不会被圆角容器切掉半个。
+
+33. **左侧栏哪些入口进主界面，交给用户自己定（这是特化，不是主流）**
+    （`settingsNav.ts` + 设置「侧边栏」，2026-12-01 用户要求）：WorkBuddy / ZCode 的侧栏
+    是写死的几项，不给改。我们的左侧栏除了「新建任务 / 搜索」两个固定入口，其余全部来自
+    `navPinned: string[]`——在设置里勾选、上下移动排序，点一下直达对应设置页。**明确标注
+    为特化**：主流不做这件事，做它是因为这个产品的栏目比主流多（子智能体、工作流、Hooks…），
+    固定排布必然有一半人找不到自己的常用项。实现走主流那套"设置存服务端 + 广播即时生效"：
+    `navPinned` 写进 `settings` 表（不在运行时参数 SCHEMA 里，走 `db.save_settings` 原样保存），
+    改完 `c4e-settings-changed` 事件广播，左侧栏立即重排、不用刷新。
+    另外两条小决定：**「记忆」不再单独开右侧面板**，和别的入口一样进设置（同一份三层记忆
+    编辑器，两套界面改一半还得换地方）；**左下角账户不再弹二级菜单**，点一下直接进大登录页
+    （菜单只有三项，而登录/资料本来就是完整表单页），退出登录挪到个人资料页里。
+
 ## 当前能力边界
 
 已落地：21 个工具 + 意图化工具卡（含 todo_write 任务清单、files_glob、read_image 图片 OCR、后台任务三件套 job_list/output/kill、shell_run 后台参数）、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
@@ -467,7 +488,7 @@ Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测
 可拖动可缩放的悬浮窗（无背景模糊，工具卡/产物/搜索命中同一打开链路）、
 自由度四项（工具开关与分组批量、自定义命令行工具、技能增删改、工作流串行流水线）、
 知识图谱查询（TruthCross 46k 节点 / 101k 边，schema + 搜索 + 节点 + 邻居 + 只读 SQL 五个只读工具）、
-明暗 × 7 种强调色主题、
+明暗 × 7 种强调色主题、左侧栏自定义入口（勾选 / 上下排序，点一下直达对应设置页；用户特化）、
 全屏设置、桌面端、单镜像部署。
 
 尚未落地（按优先级）：终端 PTY（WebSocket）。
@@ -478,7 +499,7 @@ Plan 模式（只读硬边界 + exit_plan_mode 需用户批准）、空轮检测
 ## 测试
 
 ```bash
-PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 164 passed
+PYTHONPATH=. uv run --with pytest python -m pytest tests -q      # 165 passed
 cd web && npx tsc --noEmit                                        # 0 error
 ```
 
