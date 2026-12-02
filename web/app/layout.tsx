@@ -6,7 +6,7 @@ import "./globals.css";
 import "katex/dist/katex.min.css";
 
 export const metadata: Metadata = {
-  title: "C4E Agent · fastWork v2",
+  title: "C4EAI fastWork · Computing for Environment Group",
   description: "C4E 智能体工作台 · LangGraph + FastAPI + AI SDK",
   icons: {
     icon: "/favicon.ico",

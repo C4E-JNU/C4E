@@ -1064,8 +1064,12 @@ export default function ChatView({
       <div className="welcome-wrap">
         <div className="welcome-hero">
           <img className="welcome-logo" src="/c4e-logo-tight.png?v=2" alt="C4E" draggable={false} />
+          {/* 品牌区（2026-12-02 用户定）：课题组实名 + fastWork */}
           <h1 className="welcome-greet">{greeting()}</h1>
-          <p className="welcome-sub">C4E Agent · 本地工作区 · LangGraph 内核</p>
+          <p className="welcome-sub">
+            <span className="welcome-brand">C4EAI fastWork</span>
+            <span className="welcome-org">Computing for Environment Group · Jiangnan University</span>
+          </p>
         </div>
         <div className="welcome-compose">
           <Composer

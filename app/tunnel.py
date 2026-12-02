@@ -69,10 +69,14 @@ def enabled() -> bool:
 
 
 def save_config(patch: dict) -> dict:
-    """更新配置（只接受已知键）。改完需要 stop → start 才生效。"""
+    """更新配置（只接受已知键）。改完需要 stop → start 才生效。
+
+    掩码哨兵原样回传 = 用户没改 token，不落盘（落了就把真 token 盖掉了，
+    与 settings 的 XWIKI_PW_MASK 同一思路）。
+    """
     c = config()
     for k in DEFAULT_CONFIG:
-        if k in patch:
+        if k in patch and patch[k] != "•••":
             c[k] = patch[k]
     CONF_PATH.write_text(
         json.dumps(c, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"

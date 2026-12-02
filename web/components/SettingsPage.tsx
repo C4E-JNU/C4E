@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ACCENTS, DEFAULT_SETTINGS, applyTheme, loadSettings, type Accent, type Settings } from "./settings";
-import { API_URL } from "./api";
+import { API_URL, API_URL_TUNNEL } from "./api";
 import type { ContextInfo, HooksState, McpState, MemoryData, MemoryLayer, ParamSpec } from "./api";
 import type { GroupMeta, SessionMeta } from "./useSessions";
 import { Icon } from "./icons";
@@ -124,6 +124,10 @@ export default function SettingsPage({
 
   // XWiki（实验室 Wiki 的接入配置；密码后端只回掩码，见 api/main.py GET /api/settings）
   const [xw, setXw] = useState({ baseUrl: "", user: "", password: "", wiki: "xwiki" });
+  // 远程访问隧道（frp）：状态 + 可编辑配置（token 恒打码，回传原样即不改动）
+  const [tun, setTun] = useState<Record<string, unknown> | null>(null);
+  const [tunCfg, setTunCfg] = useState({ serverAddr: "", remotePort: 18080 });
+  const [tunBusy, setTunBusy] = useState("");
   const [xwSaving, setXwSaving] = useState(false);
   const [wikiWin, setWikiWin] = useState(false);
   const loadHooks = useCallback(async () => {
@@ -235,6 +239,14 @@ export default function SettingsPage({
         }));
       })
       .catch(() => {});
+    fetch(API_URL_TUNNEL.status)
+      .then((r: Response) => r.json())
+      .then((d: Record<string, unknown>) => {
+        setTun(d);
+        const c = (d.config || {}) as Record<string, unknown>;
+        setTunCfg({ serverAddr: String(c.serverAddr || ""), remotePort: Number(c.remotePort) || 18080 });
+      })
+      .catch(() => setTun({ error: "unreachable" }));
   }, [open, initial, reloadParams]);
 
   // 默认选中当前任务 / 它的分组：打开记忆页直接看到"我现在这段对话"的记忆
@@ -352,6 +364,35 @@ export default function SettingsPage({
     }
   }
 
+  async function tunnelAction(action: "start" | "stop") {
+    setTunBusy(action);
+    try {
+      const r = await fetch(action === "start" ? API_URL_TUNNEL.start : API_URL_TUNNEL.stop, { method: "POST" });
+      const d: Record<string, unknown> = await r.json();
+      setTun(d);
+    } finally {
+      setTunBusy("");
+    }
+  }
+  async function saveTunnel() {
+    setTunBusy("save");
+    try {
+      const cur = ((tun?.config || {}) as Record<string, unknown>);
+      const r = await fetch(API_URL_TUNNEL.status, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          serverAddr: tunCfg.serverAddr.trim(),
+          remotePort: Number(tunCfg.remotePort) || 18080,
+          token: String(cur.token || "•••"),  // 打码原样回传 = 不改动
+        }),
+      });
+      const d: Record<string, unknown> = await r.json();
+      setTun(d);
+    } finally {
+      setTunBusy("");
+    }
+  }
   async function testWeb() {
     setTesting(true);
     try {
@@ -538,7 +579,10 @@ export default function SettingsPage({
                     <button
                       key={a.id}
                       className={`accent-dot${(s.accent || "mono") === a.id ? " on" : ""}`}
-                      style={{ ["--dot" as string]: a.dot }}
+                      style={{
+                        ["--dot" as string]: a.dot,
+                        ["--dot-bg" as string]: s.theme === "dark" ? a.bgDark : a.bgLight,
+                      }}
                       title={`${a.label}（${a.from}）`}
                       aria-label={a.label}
                       aria-pressed={(s.accent || "mono") === a.id}
@@ -1051,6 +1095,51 @@ export default function SettingsPage({
                 <div className="zc-empty">
                   悬浮窗用 iframe 直接嵌 Wiki 页面；如果你们的 XWiki 配置了 X-Frame-Options
                   拒绝被嵌入，画布会空白——用上面的「新标签页打开」兜底，或改服务器一行配置。
+                </div>
+              </Card>
+            </>
+          )}
+
+          {section === "tunnel" && (
+            <>
+              <Card title="远程访问隧道">
+                <Row label="运行状态" desc="frpc 连到实验室服务器（frps 7000），把本机服务映射出去">
+                  <span className={`zc-badge${tun?.running ? " ok" : ""}`}>
+                    {tun?.running ? "运行中" : (tun?.frpc === false ? "缺 frpc.exe" : "未启动")}
+                  </span>
+                </Row>
+                <Row label="公网地址" desc="同一网段（手机连校园网）直接访问">
+                  {tun?.url
+                    ? <a className="zc-link" href={String(tun.url)} target="_blank" rel="noreferrer">{String(tun.url)}</a>
+                    : <span className="zc-muted">—</span>}
+                </Row>
+                <Row label="服务器地址" desc="frps 所在主机（默认实验室服务器）">
+                  <input className="npv-input" style={{ width: 200 }} value={tunCfg.serverAddr}
+                    onChange={(e) => setTunCfg({ ...tunCfg, serverAddr: e.target.value })} />
+                </Row>
+                <Row label="对外端口" desc="服务器上暴露的端口（8080 llama-server / 8088 C4EAI-HUB / 8090 XWiki 已占）">
+                  <input className="npv-input" style={{ width: 120 }} type="number" value={tunCfg.remotePort}
+                    onChange={(e) => setTunCfg({ ...tunCfg, remotePort: Number(e.target.value) })} />
+                </Row>
+                <div className="mem-actions">
+                  <button className="zc-btn primary" onClick={() => void tunnelAction("start")}
+                    disabled={tunBusy !== "" || Boolean(tun?.running) || tun?.frpc === false}>
+                    {tunBusy === "start" ? "启动中…" : "启动隧道"}
+                  </button>
+                  <button className="zc-btn" onClick={() => void tunnelAction("stop")}
+                    disabled={tunBusy !== "" || !tun?.running}>
+                    {tunBusy === "stop" ? "停止中…" : "停止隧道"}
+                  </button>
+                  <button className="zc-btn" onClick={() => void saveTunnel()} disabled={tunBusy !== ""}>
+                    {tunBusy === "save" ? "保存中…" : "保存配置"}
+                  </button>
+                </div>
+              </Card>
+              <Card title="安全提醒（重要）">
+                <div className="zc-empty">
+                  隧道会把本机服务暴露到<b>服务器所在网段</b>——开隧道前先到
+                  「通用」打开<b>「必须登录」</b>，否则同网段任何人都能匿名使用你的智能体
+                  （README 与 app/tunnel.py 注释都有这条）。改完配置需「停止 → 启动」才生效。
                 </div>
               </Card>
             </>

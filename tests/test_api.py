@@ -22,9 +22,11 @@ def test_health_and_status():
     # + 知识图谱 5 个（graph_schema / search / node / neighbors / query）= 26；
     # + 资料库 4 个（library_tree / search / read / manage）+ XWiki 2 个 = 32；
     # + 图谱库 5 个（dgraph_save / search / read / neighbors / manage）= 37；
+    # + 浏览器控制 / 电脑操控（对齐主流 computer use）= 39；
     # MCP 工具在测试进程里通常没配，不计数
     names = set(st["tools"])
-    assert len(st["tools"]) == 37 and "task" in names
+    assert len(st["tools"]) == 39 and "task" in names
+    assert "browser" in names and "computer" in names
     assert {"dgraph_save", "dgraph_search", "dgraph_read", "dgraph_neighbors",
             "dgraph_manage"} <= names
     assert {"files_glob", "todo_write", "job_list", "job_output", "job_kill"} <= names

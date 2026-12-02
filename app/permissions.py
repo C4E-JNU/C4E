@@ -80,6 +80,10 @@ RISK: dict[str, int] = {
     "web_fetch": 1,
     "code_run_python": 2,
     "shell_run": 2,
+    # 电脑操控与 shell 同级：能动鼠标键盘等于能操作一切（Anthropic computer use 也走审批）
+    "computer": 2,
+    # 浏览器是 agent 专属实例（headless），副作用=联网导航，与 web_fetch 同级
+    "browser": 1,
     # 杀进程树和 shell 同级：错杀别人的进程是真实破坏
     "job_kill": 2,
     # 技能加载是纯读，计划模式两个工具本身零副作用

@@ -363,10 +363,12 @@
    主流只有明暗两档（ZCode 用 .dark 切换，dsh 没有主题），"可选色相"属于
    VS Code / GitHub 那一类产品的做法 —— 所以这里是**特化**，面试要讲清。
 
-   为什么只覆盖这几个变量：ZCode 的色板里"彩色只用于状态与节点类型"，
-   底色/边框/面板全是中性灰。换色相时只动强调相关的 5 个，结构和对比度不变——
-   全覆盖底色会连带改掉 40 多个组件的观感，那是换皮不是换主题。
-   例外只有琥珀：护眼的本质就是暖底色，只改按钮色不叫护眼。
+   2026-12-02 用户反馈"除了琥珀变色了，其他几乎没变"——升级为**成套主题**：
+   每个色相都连带底色（背景/侧栏/面板/卡片/边框/文字色温），像 VS Code 主题
+   一样整体换气质，而不是只换按钮色。底色设计原则：低饱和同色温偏移（亮度
+   结构与 ZCode 原生一致，保证 40+ 组件的对比度不塌）；色相取自旧项目
+   C4EAI（靛蓝=主色 #4361ee 的深夜/淡靛灰，赛博=深青黑，其余向各色相收敛）。
+   mono 黑白保持 ZCode 原生中性灰，作为对照基线。
    ============================================================ */
 
 /* —— 翠绿（旧 theme-emerald）—— */
@@ -376,6 +378,19 @@
   --color-brand: #065f46;
   --color-icon-blue: #059669;
   --color-input-border-focused: #047857b3;
+  --color-background: #f3f7f4;
+  --color-sidebar: #e8efe9;
+  --color-panel: #fafcfa;
+  --color-card: #fafcfa;
+  --color-header: #fafcfa;
+  --color-menu: #fafcfa;
+  --color-popover: #fafcfa;
+  --color-input: #fafcfa;
+  --color-foreground: #22332b;
+  --color-foreground-subtle: #22332b99;
+  --color-foreground-subtlest: #22332b66;
+  --color-border: #22331b1f;
+  --color-card-border: #22331b1f;
 }
 :root[data-accent="emerald"][data-theme="dark"] {
   --color-primary: #34d399;
@@ -383,6 +398,17 @@
   --color-brand: #6ee7b7;
   --color-icon-blue: #34d399;
   --color-input-border-focused: #34d399b3;
+  --color-background: #0e1512;
+  --color-sidebar: #121a16;
+  --color-panel: #172019;
+  --color-card: #1b2620;
+  --color-header: #172019;
+  --color-menu: #1b2620;
+  --color-popover: #1b2620;
+  --color-input: #1b2620;
+  --color-foreground: #dfe9e3;
+  --color-foreground-subtle: #dfe9e399;
+  --color-foreground-subtlest: #dfe9e34d;
 }
 
 /* —— 琥珀护眼（旧 theme-warm）：唯一连带改底色的，暖纸感是它的用途 —— */
@@ -432,6 +458,19 @@
   --color-brand: #4338ca;
   --color-icon-blue: #4361ee;
   --color-input-border-focused: #4f46e5b3;
+  --color-background: #f4f5fa;
+  --color-sidebar: #ebedf5;
+  --color-panel: #fafbff;
+  --color-card: #fafbff;
+  --color-header: #fafbff;
+  --color-menu: #fafbff;
+  --color-popover: #fafbff;
+  --color-input: #fafbff;
+  --color-foreground: #2a2d42;
+  --color-foreground-subtle: #2a2d4299;
+  --color-foreground-subtlest: #2a2d4266;
+  --color-border: #2a2d421f;
+  --color-card-border: #2a2d421f;
 }
 :root[data-accent="indigo"][data-theme="dark"] {
   --color-primary: #a5b4fc;
@@ -439,6 +478,17 @@
   --color-brand: #c7d2fe;
   --color-icon-blue: #818cf8;
   --color-input-border-focused: #a5b4fcb3;
+  --color-background: #11121c;
+  --color-sidebar: #151726;
+  --color-panel: #1a1d30;
+  --color-card: #1f2238;
+  --color-header: #1a1d30;
+  --color-menu: #1f2238;
+  --color-popover: #1f2238;
+  --color-input: #1f2238;
+  --color-foreground: #e0e2f0;
+  --color-foreground-subtle: #e0e2f099;
+  --color-foreground-subtlest: #e0e2f04d;
 }
 
 /* —— 樱花粉（旧 theme-pink）—— */
@@ -448,6 +498,19 @@
   --color-brand: #be185d;
   --color-icon-blue: #ff7eb9;
   --color-input-border-focused: #db2777b3;
+  --color-background: #faf4f6;
+  --color-sidebar: #f3e9ed;
+  --color-panel: #fdf9fa;
+  --color-card: #fdf9fa;
+  --color-header: #fdf9fa;
+  --color-menu: #fdf9fa;
+  --color-popover: #fdf9fa;
+  --color-input: #fdf9fa;
+  --color-foreground: #3d2a31;
+  --color-foreground-subtle: #3d2a3199;
+  --color-foreground-subtlest: #3d2a3166;
+  --color-border: #3d2a311f;
+  --color-card-border: #3d2a311f;
 }
 :root[data-accent="sakura"][data-theme="dark"] {
   --color-primary: #f9a8d4;
@@ -455,6 +518,17 @@
   --color-brand: #fbcfe8;
   --color-icon-blue: #f9a8d4;
   --color-input-border-focused: #f9a8d4b3;
+  --color-background: #171013;
+  --color-sidebar: #1d151a;
+  --color-panel: #241a20;
+  --color-card: #2a1f26;
+  --color-header: #241a20;
+  --color-menu: #2a1f26;
+  --color-popover: #2a1f26;
+  --color-input: #2a1f26;
+  --color-foreground: #f0e2e8;
+  --color-foreground-subtle: #f0e2e899;
+  --color-foreground-subtlest: #f0e2e84d;
 }
 
 /* —— 梦境紫（旧 theme-macaron-violet）—— */
@@ -464,6 +538,19 @@
   --color-brand: #6d28d9;
   --color-icon-blue: #a78bfa;
   --color-input-border-focused: #7c3aedb3;
+  --color-background: #f6f4fa;
+  --color-sidebar: #eeeaf5;
+  --color-panel: #fcfaff;
+  --color-card: #fcfaff;
+  --color-header: #fcfaff;
+  --color-menu: #fcfaff;
+  --color-popover: #fcfaff;
+  --color-input: #fcfaff;
+  --color-foreground: #2f2a3d;
+  --color-foreground-subtle: #2f2a3d99;
+  --color-foreground-subtlest: #2f2a3d66;
+  --color-border: #2f2a3d1f;
+  --color-card-border: #2f2a3d1f;
 }
 :root[data-accent="violet"][data-theme="dark"] {
   --color-primary: #c4b5fd;
@@ -471,6 +558,17 @@
   --color-brand: #ddd6fe;
   --color-icon-blue: #c4b5fd;
   --color-input-border-focused: #c4b5fdb3;
+  --color-background: #131019;
+  --color-sidebar: #181421;
+  --color-panel: #1e1928;
+  --color-card: #241e30;
+  --color-header: #1e1928;
+  --color-menu: #241e30;
+  --color-popover: #241e30;
+  --color-input: #241e30;
+  --color-foreground: #e6e0f0;
+  --color-foreground-subtle: #e6e0f099;
+  --color-foreground-subtlest: #e6e0f04d;
 }
 
 /* —— 晴空蓝（旧 theme-macaron-blue）—— */
@@ -480,6 +578,19 @@
   --color-brand: #0369a1;
   --color-icon-blue: #0ea5e9;
   --color-input-border-focused: #0284c7b3;
+  --color-background: #f1f7fa;
+  --color-sidebar: #e5eef4;
+  --color-panel: #f9fcfe;
+  --color-card: #f9fcfe;
+  --color-header: #f9fcfe;
+  --color-menu: #f9fcfe;
+  --color-popover: #f9fcfe;
+  --color-input: #f9fcfe;
+  --color-foreground: #223240;
+  --color-foreground-subtle: #22324099;
+  --color-foreground-subtlest: #22324066;
+  --color-border: #2232401f;
+  --color-card-border: #2232401f;
 }
 :root[data-accent="sky"][data-theme="dark"] {
   --color-primary: #7dd3fc;
@@ -487,6 +598,57 @@
   --color-brand: #bae6fd;
   --color-icon-blue: #7dd3fc;
   --color-input-border-focused: #7dd3fcb3;
+  --color-background: #0d1418;
+  --color-sidebar: #111a20;
+  --color-panel: #16222a;
+  --color-card: #1a2830;
+  --color-header: #16222a;
+  --color-menu: #1a2830;
+  --color-popover: #1a2830;
+  --color-input: #1a2830;
+  --color-foreground: #dde8ee;
+  --color-foreground-subtle: #dde8ee99;
+  --color-foreground-subtlest: #dde8ee4d;
+}
+
+/* —— 赛博青（旧 theme-cyber）：深青黑底 + 青 accent，暗色下最有气质的一套 —— */
+:root[data-accent="cyber"][data-theme="light"] {
+  --color-primary: #0e7490;
+  --color-primary-foreground: #fff;
+  --color-brand: #155e75;
+  --color-icon-blue: #0891b2;
+  --color-input-border-focused: #0e7490b3;
+  --color-background: #eef5f6;
+  --color-sidebar: #e1edef;
+  --color-panel: #f6fbfc;
+  --color-card: #f6fbfc;
+  --color-header: #f6fbfc;
+  --color-menu: #f6fbfc;
+  --color-popover: #f6fbfc;
+  --color-input: #f6fbfc;
+  --color-foreground: #1e3338;
+  --color-foreground-subtle: #1e333899;
+  --color-foreground-subtlest: #1e333866;
+  --color-border: #1e33381f;
+  --color-card-border: #1e33381f;
+}
+:root[data-accent="cyber"][data-theme="dark"] {
+  --color-primary: #22d3ee;
+  --color-primary-foreground: #04252b;
+  --color-brand: #67e8f9;
+  --color-icon-blue: #22d3ee;
+  --color-input-border-focused: #22d3eeb3;
+  --color-background: #0a1214;
+  --color-sidebar: #0e181b;
+  --color-panel: #122024;
+  --color-card: #162830;
+  --color-header: #122024;
+  --color-menu: #162830;
+  --color-popover: #162830;
+  --color-input: #162830;
+  --color-foreground: #d8eaee;
+  --color-foreground-subtle: #d8eaee99;
+  --color-foreground-subtlest: #d8eaee4d;
 }
 
 * { box-sizing: border-box; }
@@ -991,8 +1153,19 @@ button { cursor: pointer; color: inherit; border: none; background: transparent;
 }
 .welcome-sub {
   margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
   font-size: var(--fs-sm);
   color: var(--color-foreground-subtlest);
+  text-align: center;
+}
+.welcome-brand {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: .04em;
+  color: var(--color-foreground-subtle);
 }
 .welcome-compose {
   width: 100%;
@@ -3843,7 +4016,9 @@ body.fw-resizing, body.fw-resizing * { user-select: none !important; }
 .accent-dot:hover { background: var(--color-hover); }
 .accent-dot i {
   width: 18px; height: 18px; border-radius: 50%;
-  background: var(--dot);
+  /* 双色块：上=该主题的底色、下=强调色（2026-12-02 主题升级为成套底色，
+     只给单色圆点看不出"整体气质"差异） */
+  background: linear-gradient(to bottom, var(--dot-bg) 0 55%, var(--dot) 55% 100%);
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .12);
 }
 .accent-dot em {

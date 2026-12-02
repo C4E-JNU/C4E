@@ -24,25 +24,30 @@
  */
 
 /** 强调色（色相）。`mono` 是 ZCode 原生的黑白，保持默认。 */
-export type Accent = "mono" | "emerald" | "amber" | "indigo" | "sakura" | "violet" | "sky";
+export type Accent = "mono" | "emerald" | "amber" | "indigo" | "sakura" | "violet" | "sky" | "cyber";
 
 export type AccentDef = {
   id: Accent;
   label: string;
   /** 色板圆点用的代表色（浅色模式下实际生效的那个） */
   dot: string;
+  /** 浅色模式底色预览（色卡上半，2026-12-02 主题升级为成套底色） */
+  bgLight: string;
+  /** 深色模式底色预览（色卡下半） */
+  bgDark: string;
   /** 来源：旧项目里的哪套主题 */
   from: string;
 };
 
 export const ACCENTS: AccentDef[] = [
-  { id: "mono", label: "黑白", dot: "#0d0d0d", from: "ZCode 原生" },
-  { id: "emerald", label: "翠绿", dot: "#047857", from: "theme-emerald" },
-  { id: "amber", label: "琥珀", dot: "#b45309", from: "theme-warm（护眼暖底）" },
-  { id: "indigo", label: "靛蓝", dot: "#4f46e5", from: "默认主题 / theme-midnight" },
-  { id: "sakura", label: "樱花", dot: "#db2777", from: "theme-pink" },
-  { id: "violet", label: "梦境紫", dot: "#7c3aed", from: "theme-macaron-violet" },
-  { id: "sky", label: "晴空", dot: "#0ea5e9", from: "theme-macaron-blue" },
+  { id: "mono", label: "黑白", dot: "#0d0d0d", bgLight: "#f8f8f8", bgDark: "#161616", from: "ZCode 原生" },
+  { id: "emerald", label: "翠绿", dot: "#047857", bgLight: "#f3f7f4", bgDark: "#0e1512", from: "theme-emerald" },
+  { id: "amber", label: "琥珀", dot: "#b45309", bgLight: "#fbf6ea", bgDark: "#17130d", from: "theme-warm（护眼暖底）" },
+  { id: "indigo", label: "靛蓝", dot: "#4f46e5", bgLight: "#f4f5fa", bgDark: "#11121c", from: "默认主题 / theme-midnight" },
+  { id: "sakura", label: "樱花", dot: "#db2777", bgLight: "#faf4f6", bgDark: "#171013", from: "theme-pink" },
+  { id: "violet", label: "梦境紫", dot: "#7c3aed", bgLight: "#f6f4fa", bgDark: "#131019", from: "theme-macaron-violet" },
+  { id: "sky", label: "晴空", dot: "#0ea5e9", bgLight: "#f1f7fa", bgDark: "#0d1418", from: "theme-macaron-blue" },
+  { id: "cyber", label: "赛博青", dot: "#0e7490", bgLight: "#eef5f6", bgDark: "#0a1214", from: "theme-cyber" },
 ];
 
 export type Settings = {

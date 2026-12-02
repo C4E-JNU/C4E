@@ -544,10 +544,34 @@ workspace/          默认工作区（分组目录建在它下面）
     服务端 KV；密码 GET 只回掩码、掩码原样回传 = 不改动（与 providers key_masked
     同思路），前端不落 localStorage。「在悬浮窗打开」用 iframe 嵌 Wiki 页，服务器
     若设 X-Frame-Options 会白屏——「新标签页打开」兜底。
+40. **浏览器控制 + 电脑操控（对齐主流 computer use）**（`app/computer.py` +
+    tools.py，2026-12-02）。工具形态抄 Anthropic computer use 参考实现：
+    **单工具多 action**——`computer`（pyautogui：screenshot/click/type/key/scroll/
+    move/wait，坐标基于截图，FAILSAFE 左上角紧急中止）与 `browser`（Playwright
+    chromium headless：navigate/click/type/press/screenshot/content/scroll/tabs/
+    select_tab/close，async API 跑在后台线程事件循环、对外同步阻塞，与 xwiki.py
+    同款思路）。架构约束与 read_image 一致：工具结果只收纯文本，截图落盘
+    `.c4e/images/` + RapidOCR 提取画面文字。风险分级：computer=2（与 shell_run
+    同级——能动鼠标等于能操作一切）、browser=1（agent 专属实例）。依赖装不上
+    时报错可读，不影响其余工具。
+41. **主题升级为成套底色**（globals.css accent 段，2026-12-02 用户反馈
+    "除了琥珀变色了，其他几乎没变"）。8 个色相全部连带底色（背景/侧栏/面板/
+    卡片/边框/文字色温，每套 light+dark），像 VS Code 主题整体换气质；色相值
+    取自旧项目 C4EAI（靛蓝=主色 #4361ee 的深夜/淡靛灰、赛博=深青黑）。
+    选择器从单色圆点升级为双色色卡（上=底色预览、下=强调色）。mono 保持
+    ZCode 原生中性灰作对照基线。
+42. **局域网部署**（`scripts/deploy_server.py`，2026-12-02）。一键部署实验室
+    服务器 172.24.108.138:8091（8090 被 XWiki 占用）：tar 上传 → uv sync
+    --frozen（Python 3.12，系统自带 3.10 不满足 requires-python）→ 重启 +
+    @reboot cron + 健康检查。`/c4e/` 标签路径（StaticFiles mount 注意注册序：
+    具体路径必须先于 "/"，否则被吞 404）。前端 API 地址改同源推导
+    `window.location.origin/api/chat`——部署无需重新构建。凭据走项目根 .env
+    （沿用老项目 deploy_cloud.py 约定）。设置页新增「远程访问」分区
+    （start/stop/配置编辑，token 掩码回传=不改动）。
 
 ## 当前能力边界
 
-已落地：37 个工具 + 意图化工具卡（含 todo_write 任务清单、files_glob、read_image 图片 OCR、后台任务三件套 job_list/output/kill、shell_run 后台参数）、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
+已落地：39 个工具 + 意图化工具卡（含 todo_write 任务清单、files_glob、read_image 图片 OCR、后台任务三件套 job_list/output/kill、shell_run 后台参数）、事件日志与派生消息、断点续传、分组/项目文件夹与拖拽换组、
 产物双源、三层记忆与全参数上下文配置、**上下文七项（手动压缩、分层裁剪前置、时间+目录+git 运行时注入、AGENTS.md 链式加载、占用明细 breakdown、截断自动续写、撞窗口自动救场）**、权限三档 + 审批 + 审计、命令执行与拒绝列表、
 联网搜索（带来源）与安全抓取、全局搜索、定时任务、MCP 客户端（stdio/HTTP + 审批）、
 子智能体（task 工具 + 实时面板 + 自定义代理清单：提示词/工具白名单与排除/模型/步数/颜色/用户级与分组级作用域）、

@@ -422,6 +422,12 @@ export type ProviderTestResult = {
 };
 
 // ── 图谱库（文档图谱）─────────────────────────────────────────
+export const API_URL_TUNNEL = {
+  status: `${API_BASE}/tunnel`,
+  start: `${API_BASE}/tunnel/start`,
+  stop: `${API_BASE}/tunnel/stop`,
+};
+
 export const API_URL_DG = {
   root: `${API_BASE}/docgraph`,
   doc: (id: string) =>

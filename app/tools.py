@@ -30,6 +30,7 @@ from pathlib import Path
 
 from langchain_core.tools import tool
 
+from . import computer as _computer_mod
 from . import context, docgraph, graph, jobs, library, mcp_tools, permissions, present, shell, skills, web, xwiki
 from . import plan as plan_mode
 from .paths import current_cwd, resolve_in
@@ -527,6 +528,38 @@ def present_file(path: str, title: str = "") -> str:
         return f"登记失败：{exc}"
 
 
+@tool
+def computer(action: str, coordinate: list[int] | None = None, text: str = "",
+             scroll_amount: int = 3, duration: float = 0.5) -> str:
+    """操控本机电脑（对齐 Anthropic computer use：单工具多 action）。
+
+    action：screenshot（截图+OCR）/ click / double_click / right_click（坐标 [x,y] 像素）/
+    type（输入文字）/ key（按键如 enter、ctrl+s）/ scroll（正=上 负=下）/
+    move（移动鼠标）/ wait（秒）。坐标基于 screenshot 返回的缩放图（长边 1280）。
+    高风险：每次执行需审批；鼠标甩到屏幕左上角可紧急中止。
+    """
+    import json as _json
+
+    r = _computer_mod.computer(action, coordinate=coordinate, text=text or None,
+                               scroll_amount=scroll_amount, duration=duration)
+    return _json.dumps(r, ensure_ascii=False)
+
+
+@tool
+def browser(action: str, url: str = "", selector: str = "", text: str = "") -> str:
+    """控制 agent 专属的无头 Chromium（Playwright，与主流 browser-use 同方案）。
+
+    action：navigate(url) / click(selector) / type(selector, text) / press(键名) /
+    screenshot（截图+OCR）/ content（当前页正文文本，最常用的信息来源）/
+    scroll(px) / tabs / select_tab(序号) / close。
+    浏览器实例在会话间复用，close 后下次操作会自动重开。
+    """
+    import json as _json
+
+    r = _computer_mod.browser(action, url=url, selector=selector, text=text)
+    return _json.dumps(r, ensure_ascii=False)
+
+
 TOOLS = [
     calculator, files_read, read_image, files_list, files_glob, files_write, files_edit,
     search_grep, shell_run, code_run_python,
@@ -541,11 +574,15 @@ TOOLS = [
     *xwiki.TOOLS,
     # 图谱库（文档图谱）：文档=节点、受控词表、自动织边
     *docgraph.TOOLS,
+    # 浏览器控制 + 电脑操控（对齐主流 computer use；风险 1/2 见 permissions.RISK）
+    browser, computer,
 ]
 
 # 渲染意图：前端按这个分发卡片，不按工具名
 TOOL_SPEC: dict[str, dict[str, str]] = {
     "calculator": {"label": "计算", "intent": "generic", "hint": "算式"},
+    "computer": {"label": "电脑操控", "intent": "terminal", "hint": "action"},
+    "browser": {"label": "浏览器", "intent": "generic", "hint": "action"},
     "files_read": {"label": "读取文件", "intent": "read", "hint": "路径与行范围"},
     "read_image": {"label": "读取图片", "intent": "read", "hint": "图片路径"},
     "files_list": {"label": "列出文件", "intent": "read", "hint": "目录"},
