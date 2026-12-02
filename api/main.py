@@ -1976,6 +1976,11 @@ def _static_ready() -> bool:
 
 
 if _static_ready():
+    # C4E 标签路径：同目录挂 /c4e，局域网入口形如 http://<server-ip>:<port>/c4e/
+    # （2026-12-02 用户定：给组内一个带 C4E 标签的直链。）注意顺序：Mount 按注册序
+    # 匹配，"/c4e" 必须在 "/" 之前，否则被 "/" mount 吞掉后 StaticFiles 找不到
+    # out/c4e/ 目录 → 404。
+    app.mount("/c4e", StaticFiles(directory=settings.static_dir, html=True), name="ui-c4e")
     app.mount("/", StaticFiles(directory=settings.static_dir, html=True), name="ui")
 
 

@@ -1,4 +1,7 @@
-const CHAT = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/chat";
+// API 地址：env 显式注入 > 运行时同源推导（服务端托管 out/ 时前后端永远同端口，
+// 用 origin 推导后局域网/服务器部署无需重新构建；SSG 阶段无 window，落相对路径）。
+const CHAT = process.env.NEXT_PUBLIC_API_URL
+  || (typeof window !== "undefined" ? `${window.location.origin}/api/chat` : "/api/chat");
 
 export const API_BASE = CHAT.replace(/\/chat\/?$/, "");
 
