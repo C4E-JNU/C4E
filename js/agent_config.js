@@ -2,7 +2,7 @@
 
 // 工具分组（Hermes toolset 风格：按能力域分组勾选）
 const TOOL_GROUPS = [
-    { name: t('agentcfg.gr.graph'), tools: ['graph_query'] },
+    { name: t('agentcfg.gr.graph'), tools: ['graph_query', 'graph_local'] },
     { name: t('agentcfg.gr.database'), tools: ['shared_search', 'shared_upload'] },
     { name: t('agentcfg.gr.web'), tools: ['web_search', 'web_extract'] },
     { name: t('agentcfg.gr.skills'), tools: ['skill_list', 'skill_view', 'skill_write'] },
@@ -343,6 +343,14 @@ function loadAgentConfigFromLocal() {
                 et.add('wiki_write');
                 state.agentConfig.enabledTools = Array.from(et);
                 state.agentConfig.wikiRev = 1;
+                saveAgentConfigToLocal();
+            }
+            // 离线内置图谱上线：旧存档里没有 graph_local 的，一次性补进已启用列表。
+            if (parsed.localGraphRev !== 1) {
+                const et2 = new Set(state.agentConfig.enabledTools || []);
+                et2.add('graph_local');
+                state.agentConfig.enabledTools = Array.from(et2);
+                state.agentConfig.localGraphRev = 1;
                 saveAgentConfigToLocal();
             }
         }

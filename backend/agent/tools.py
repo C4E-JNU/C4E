@@ -16,6 +16,7 @@ from tools.neo4j_tools import (
     execute_graph_vector_search as _exec_graph_vector_search,
     Neo4jClient,
 )
+from tools import local_graph as _local_graph
 from tools.web_tools import web_search as _web_search, web_extract as _web_extract
 from tools.skill_tools import skill_list as _skill_list, skill_view as _skill_view, skill_write as _skill_write
 from tools.code_sandbox import run_python as _run_python
@@ -40,6 +41,18 @@ class GraphQueryParams(BaseModel):
     query: str = Field(default="", description="action=search 时填：自然语言查询。例: '镍掺杂四氧化三铁降解DDT'")
     scope: str = Field(default="catalyst", description="action=search 的检索对象：catalyst(催化剂)/category(催化剂类别)/pollutant(污染物)/experiment(实验)/contradiction(矛盾)")
     top_k: int = Field(default=8, description="action=search 返回条数 1-25")
+
+
+class GraphLocalParams(BaseModel):
+    """离线内置图谱的查询入口参数（schema / search / node / neighbors / sql）。"""
+    action: str = Field(description="动作：schema=先看图谱结构（首次调用）｜search=按名称/分子式/关键词找节点 key｜node=看某 key 的属性与关系｜neighbors=遍历某 key 的关系｜sql=只读 SQL 聚合/多跳查询")
+    query: str = Field(default="", description="action=search 时填：关键词，如 'Fe3O4'、'tetracycline'、'Khovanets'")
+    label: str = Field(default="", description="action=search/node 时可选：限定节点标签，如 Catalyst / Paper / Experiment；空表示全部")
+    key: str = Field(default="", description="action=node/neighbors 时填：节点 key（先用 search 拿到，如 '05_Khovanets(e)::C1'）")
+    rel: str = Field(default="", description="action=neighbors 时可选：限定关系类型，如 HAS_CATALYST；空表示全部")
+    direction: str = Field(default="both", description="action=neighbors 时可选：out / in / both，默认 both")
+    sql: str = Field(default="", description="action=sql 时填：只读 SQL，如 SELECT label, COUNT(*) c FROM nodes GROUP BY label")
+    limit: int = Field(default=15, description="返回条数上限 1-40")
 
 
 class SearchParams(BaseModel):
@@ -274,6 +287,58 @@ tools_registry["graph_query"] = _make_async_tool(
     ),
     args_schema=GraphQueryParams,
     func=_exec_graph_query,
+)
+
+
+# ── 离线内置图谱：一个入口，五个动作 ──────────────
+# 与 graph_query（远端 Neo4j / Cypher / 向量检索）互补：本工具读随程序打包的 SQLite 图谱，
+# 不依赖网络或 Neo4j，Neo4j 不可达时仍可用。二者数据一致（均为审核后的 graph_export）。
+async def _exec_graph_local(action: str = "", query: str = "", label: str = "",
+                            key: str = "", rel: str = "", direction: str = "both",
+                            sql: str = "", limit: int = 15) -> str:
+    a = (action or "").strip().lower()
+    if not _local_graph.available():
+        return json.dumps({"error": "内置离线图谱不可用：未找到 backend/bundled/truthcross.sqlite.gz，"
+                                    "且 workspace/graph/ 下也没有已解压的数据库。"}, ensure_ascii=False)
+    if a == "schema":
+        return _local_graph.schema_text()
+    if a == "search":
+        if not (query or "").strip():
+            return json.dumps({"error": "action=search 需要提供 query"}, ensure_ascii=False)
+        return _local_graph.search_nodes(query, label or None, limit)
+    if a == "node":
+        if not (key or "").strip():
+            return json.dumps({"error": "action=node 需要提供 key（先用 action=search 查找）"}, ensure_ascii=False)
+        return _local_graph.node_detail(key, label or None)
+    if a == "neighbors":
+        if not (key or "").strip():
+            return json.dumps({"error": "action=neighbors 需要提供 key"}, ensure_ascii=False)
+        return _local_graph.neighbors(key, rel or None, direction, limit)
+    if a == "sql":
+        if not (sql or "").strip():
+            return json.dumps({"error": "action=sql 需要提供 sql 语句"}, ensure_ascii=False)
+        return _local_graph.read_query(sql, limit)
+    return json.dumps({"error": "未知 action: %r（可用 schema / search / node / neighbors / sql）" % action},
+                      ensure_ascii=False)
+
+
+tools_registry["graph_local"] = _make_async_tool(
+    name="graph_local",
+    description=(
+        "离线内置知识图谱（随程序打包，无需联网或 Neo4j）的统一查询入口。**当用户询问催化剂、污染物、"
+        "降解效率/实验条件、动力学、文献矛盾等图谱内事实，且 graph_query（Neo4j）不可用或返回连接错误时，"
+        "必须用本工具查询，不要凭记忆编造数据。**按 action 选动作：\n"
+        "· schema —— 看图谱结构（节点标签/关系类型/各标签示例属性/查询工作流），首次查先调它；\n"
+        "· search —— 按中英文名/分子式/paper_id 找节点 key，如 query='Fe3O4'、'四环素'、'Khovanets'；\n"
+        "· node —— 给定 key 看全部属性与直接关系；· neighbors —— 给定 key 遍历关系（rel/direction 可筛）；\n"
+        "· sql —— 对 nodes/edges 两张表跑只读 SQL 做聚合与多跳统计。\n"
+        "工作流：先 schema → 再 search 拿 key → 再 node/neighbors 深查 → 需要统计用 sql。绝不猜 key。\n"
+        "表结构：nodes(id,label,key,name,props) / edges(id,type,src_label,src_key,dst_label,dst_key,props)，"
+        "props 为 JSON 字符串（可用 json_extract 取字段）。\n"
+        "【来源标注】回答时用 📊 来自图谱 / 💡 来自自身知识 / 📊+💡 混合；优先表格呈现，保留专业术语英文原名。"
+    ),
+    args_schema=GraphLocalParams,
+    func=_exec_graph_local,
 )
 
 

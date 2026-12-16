@@ -369,9 +369,11 @@ async def _build_system_prompt(enabled_tools: list[str], loaded_skills: list[str
         "③ 矛盾判定口径：轴二 Q1–Q4（互证发现项·成绩单）与轴一 A–E（真矛盾严重程度，E=其他·无法归类）分家，唯一口径来源 = 技能内 `references/矛盾分类规范.md`；",
         "④ 图谱查询与入库：Neo4j 协作知识图谱（GraphRAG 语义检索 + Cypher），查已有催化剂 / 污染物 / 实验 / 矛盾，并把挖掘结果导出入库。",
         "核心能力（按本次已启用工具裁剪）：",
-        ("① 图谱查询：graph_query（schema / cypher / search）—— 查催化剂、污染物、实验条件、矛盾记录；"
-         if "graph_query" in (enabled_tools or []) else
-         "① 图谱查询：本会话未启用 graph_query（Neo4j 不可达）—— 涉及图谱的问题如实说明查不了，不要谎称已查询；")
+        ("① 图谱查询：graph_query（schema / cypher / search，远端 Neo4j）+ graph_local（schema / search / node / neighbors / sql，离线内置图谱，无需联网）—— 查催化剂、污染物、实验条件、矛盾记录；graph_query 连不上时改用 graph_local，不要谎称查不了；"
+         if "graph_local" in (enabled_tools or []) else
+         ("① 图谱查询：graph_query（schema / cypher / search）—— 查催化剂、污染物、实验条件、矛盾记录；"
+          if "graph_query" in (enabled_tools or []) else
+          "① 图谱查询：本会话未启用图谱工具 —— 涉及图谱的问题如实说明查不了，不要谎称已查询；"))
         + ("② Fenton 数据挖掘全流程：技能 fenton-multiagent-mining + 专有子智能体（screener / workorder / image / verifier / arbiter / node / schema / auditor）；"
            "③ 单篇矛盾审计：技能 literature-contradiction（Q1–Q4 互证 + A–E 严重度）；"
            "④ PDF 解析归档：技能 mineru-agent-parse + 技能包 step0 / step0c 脚本（按 bbox 裁图、全文清洗）；"
@@ -430,6 +432,15 @@ async def _build_system_prompt(enabled_tools: list[str], loaded_skills: list[str
     _td = todo_context_block()
     if _td:
         lines += [_td, ""]
+    # 离线内置图谱概况：仅在本次启用了 graph_local 时注入（解压数据库、统计节点/边数）。
+    if "graph_local" in (enabled_tools or []):
+        try:
+            from tools.local_graph import prompt_section as _local_graph_prompt
+            _lg = _local_graph_prompt()
+            if _lg:
+                lines += [_lg, ""]
+        except Exception:
+            pass
     return "\n".join(lines)
 
 

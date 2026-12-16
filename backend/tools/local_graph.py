@@ -1,0 +1,339 @@
+"""Local, offline knowledge-graph queries for TruthCross.
+
+Why this module
+---------------
+The application already ships ``graph_query`` backed by a remote Neo4j instance.
+That path needs a reachable server and uses Cypher plus bge vector indexes. This
+module adds a *second*, fully offline path over the same curated TruthCross graph:
+a compressed SQLite database bundled with the application, exposed as a small set
+of controlled, read-only query primitives.
+
+Design constraints
+------------------
+1. Self-contained: the graph is decompressed from ``backend/bundled/truthcross.sqlite.gz``
+   into ``workspace/graph/truthcross.sqlite`` on first use. No external service,
+   no credentials, no network.
+2. Read-only: the SQLite file is opened with ``mode=ro``. ``read_query`` additionally
+   whitelists a single SELECT / WITH statement.
+3. Bounded output: property values are clipped at 220 chars, each response at 6000
+   chars, so one node (some carry 118 properties) cannot flood the context window.
+4. Discoverable: ``schema_text`` documents the two-table schema and the exact
+   search -> node -> neighbors -> sql workflow, so the model never has to guess keys.
+
+Public helpers are thin sync functions; the agent tool wrappers live in
+``agent/tools.py`` (single ``graph_local`` entry with an ``action`` argument).
+"""
+from __future__ import annotations
+
+import gzip
+import json
+import os
+import re
+import shutil
+import sqlite3
+import threading
+from pathlib import Path
+from typing import Any
+
+# backend/tools/local_graph.py -> parents[2] is the repository root (same as agent.py).
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+DB_NAME = "truthcross.sqlite"
+BUNDLED_DB_GZ = PROJECT_ROOT / "backend" / "bundled" / "truthcross.sqlite.gz"
+
+MAX_VALUE = 220
+MAX_ROWS = 40
+MAX_TEXT = 6000
+NODE_BUDGET = 4600
+
+_SQL_OK = re.compile(r"^\s*(select|with)\b", re.IGNORECASE)
+_SQL_BAD = re.compile(
+    r"\b(insert|update|delete|drop|alter|create|attach|detach|pragma|vacuum|reindex|replace|truncate)\b",
+    re.IGNORECASE,
+)
+
+_init_lock = threading.Lock()
+
+
+def db_path() -> Path:
+    """Runtime location of the graph database: ``workspace/graph/truthcross.sqlite``."""
+    return PROJECT_ROOT / "workspace" / "graph" / DB_NAME
+
+
+def ensure_graph() -> bool:
+    """Materialize the bundled graph on first use. Returns True if the DB is available."""
+    path = db_path()
+    if path.exists():
+        return True
+    if not BUNDLED_DB_GZ.exists():
+        return False
+    with _init_lock:
+        if path.exists():
+            return True
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".sqlite.extracting")
+        with gzip.open(BUNDLED_DB_GZ, "rb") as src, open(tmp, "wb") as dst:
+            shutil.copyfileobj(src, dst, length=1024 * 1024)
+        os.replace(tmp, path)
+    return True
+
+
+def available() -> bool:
+    return ensure_graph()
+
+
+def _connect() -> sqlite3.Connection:
+    if not ensure_graph():
+        raise FileNotFoundError(
+            f"Graph database not found at {db_path()} and no bundled copy at {BUNDLED_DB_GZ}"
+        )
+    conn = sqlite3.connect(f"file:{db_path().as_posix()}?mode=ro", uri=True, timeout=5)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _clip(v: Any, n: int = MAX_VALUE) -> Any:
+    if isinstance(v, str) and len(v) > n:
+        return v[:n] + f"… (total {len(v)} chars)"
+    return v
+
+
+def _pack(props_json: str, limit: int = MAX_VALUE) -> dict[str, Any]:
+    try:
+        props = json.loads(props_json or "{}")
+    except ValueError:
+        return {}
+    if not isinstance(props, dict):
+        return {}
+    return {k: _clip(v, limit) for k, v in props.items() if v not in ("", None, [], {})}
+
+
+def _trim(text: str) -> str:
+    if len(text) <= MAX_TEXT:
+        return text
+    return text[:MAX_TEXT] + f"\n… (output truncated at {len(text)} chars; narrow the query)"
+
+
+# ---------------- query primitives ----------------
+
+def stats() -> dict[str, Any]:
+    with _connect() as conn:
+        meta = {r["k"]: r["v"] for r in conn.execute("SELECT k, v FROM meta")}
+        labels = {r["label"]: r["c"] for r in conn.execute(
+            "SELECT label, COUNT(*) c FROM nodes GROUP BY label ORDER BY c DESC")}
+        rels = {r["type"]: r["c"] for r in conn.execute(
+            "SELECT type, COUNT(*) c FROM edges GROUP BY type ORDER BY c DESC")}
+    return {"labels": labels, "rels": rels, "meta": meta}
+
+
+def schema_text() -> str:
+    s = stats()
+    labels, rels = s["labels"], s["rels"]
+    total_n, total_e = sum(labels.values()), sum(rels.values())
+    lines = [
+        f"# TruthCross local graph ({total_n} nodes / {total_e} edges)",
+        "",
+        "## Node labels (label: count - representative properties)",
+    ]
+    with _connect() as conn:
+        for label, cnt in labels.items():
+            row = conn.execute("SELECT props FROM nodes WHERE label=? LIMIT 1", (label,)).fetchone()
+            keys = [k for k, _v in _pack(row["props"], 60).items()][:6] if row else []
+            lines.append(f"- **{label}** ({cnt}) - {', '.join(keys) if keys else '(no properties)'}")
+    lines += ["", "## Relationship types (source -> target : count)"]
+    with _connect() as conn:
+        for rel, cnt in rels.items():
+            row = conn.execute(
+                "SELECT src_label, dst_label FROM edges WHERE type=? LIMIT 1", (rel,)).fetchone()
+            pair = f"{row['src_label']} -> {row['dst_label']}" if row else ""
+            lines.append(f"- **{rel}** ({cnt}) {pair}")
+    lines += [
+        "",
+        "## How to query (graph_local, action=...)",
+        "1. action=search - find a node key by English/Chinese keyword or formula;",
+        "2. action=node - inspect all properties and direct relationships of a key;",
+        "3. action=neighbors - traverse one relationship type;",
+        "4. action=sql - read-only SQL on nodes / edges for aggregation and multi-hop queries.",
+        "Never invent keys: always search first.",
+        "",
+        "## Table schema (for action=sql)",
+        "nodes(id, label, key, name, props) - props is a JSON string;",
+        "edges(id, type, src_label, src_key, dst_label, dst_key, props).",
+    ]
+    return _trim("\n".join(lines))
+
+
+def search_nodes(query: str, label: str | None = None, limit: int = 15) -> str:
+    q = (query or "").strip()
+    if not q:
+        return "Query must not be empty."
+    limit = max(1, min(MAX_ROWS, limit))
+    like = f"%{q}%"
+    where = "(name LIKE ? OR key LIKE ?)" + (" AND label = ?" if label else "")
+    wh_args: list[Any] = [like, like] + ([label] if label else [])
+    sql = f"""
+        SELECT label, name, MIN(key) AS key, COUNT(*) AS n
+        FROM nodes WHERE {where}
+        GROUP BY label, name
+        ORDER BY (name = ?) DESC, (name LIKE ?) DESC, LENGTH(name), n DESC
+        LIMIT ?"""
+    args = wh_args + [q, f"{q}%", limit]
+    with _connect() as conn:
+        rows = conn.execute(sql, args).fetchall()
+        total = conn.execute(f"SELECT COUNT(*) c FROM nodes WHERE {where}", wh_args).fetchone()["c"]
+        by_label = conn.execute(
+            f"SELECT label, COUNT(*) c FROM nodes WHERE {where} GROUP BY label ORDER BY c DESC",
+            wh_args).fetchall()
+    if not rows:
+        hint = f" (label restricted to {label})" if label else "; try a different keyword or call action=schema first"
+        return f"No nodes matched '{q}'.{hint}"
+    out = [f"'{q}' matched {total} nodes: " + ", ".join(f"{r['label']} {r['c']}" for r in by_label)]
+    if total > len(rows):
+        out.append("(nodes sharing a name are merged; the number in parentheses is the node count)")
+    for r in rows:
+        suffix = f"  x{r['n']} nodes with this name" if r["n"] > 1 else ""
+        out.append(f"- [{r['label']}] {r['name']}{suffix}  `{r['key']}`")
+    return _trim("\n".join(out))
+
+
+def node_detail(key: str, label: str | None = None) -> str:
+    key = (key or "").strip()
+    if not key:
+        return "Key must not be empty."
+    with _connect() as conn:
+        if label:
+            row = conn.execute("SELECT * FROM nodes WHERE key=? AND label=? LIMIT 1", (key, label)).fetchone()
+        else:
+            row = conn.execute("SELECT * FROM nodes WHERE key=? LIMIT 1", (key,)).fetchone()
+        if not row:
+            return f"No node with key '{key}'. Use graph_local(action=search) to find the exact key first."
+        props = _pack(row["props"])
+        head = [f"# {row['label']} - {row['name']}", f"key: `{row['key']}`", "", "## Properties"]
+        used = sum(len(x) + 1 for x in head)
+        shown: list[str] = []
+        hidden: list[str] = []
+        for k, v in props.items():
+            line = f"- {k}: {v}"
+            if used + len(line) + 1 <= NODE_BUDGET:
+                shown.append(line)
+                used += len(line) + 1
+            else:
+                hidden.append(k)
+        out = head + shown
+        if hidden:
+            out.append(
+                f"\n({len(hidden)} more properties not expanded: {', '.join(hidden)}; "
+                f"fetch a value with action=sql, e.g. SELECT json_extract(props,'$.{hidden[0]}') "
+                f"FROM nodes WHERE key='{row['key']}')"
+            )
+        rels = conn.execute(
+            """SELECT type, src_key, dst_key,
+                      CASE WHEN src_key = ? THEN 'out' ELSE 'in' END AS dir, COUNT(*) OVER (
+                        PARTITION BY type, CASE WHEN src_key = ? THEN 'out' ELSE 'in' END) AS n
+               FROM edges WHERE src_key = ? OR dst_key = ?
+               ORDER BY type""",
+            (key, key, key, key),
+        ).fetchall()
+    if not rels:
+        out.append("\n(No relationships: this is an isolated node)")
+        return _trim("\n".join(out))
+    grouped: dict[str, list[str]] = {}
+    for r in rels:
+        other = r["dst_key"] if r["dir"] == "out" else r["src_key"]
+        bucket = f"{r['type']}({r['dir']})"
+        grouped.setdefault(bucket, [])
+        if len(grouped[bucket]) < 6:
+            grouped[bucket].append(other)
+    out.append("\n## Relationships (up to 6 per group; use action=neighbors for all)")
+    for k, items in grouped.items():
+        total = next(r["n"] for r in rels if f"{r['type']}({r['dir']})" == k)
+        out.append(f"- {k} x{total}: " + ", ".join(f"`{i}`" for i in items))
+    return _trim("\n".join(out))
+
+
+def neighbors(key: str, rel: str | None = None, direction: str = "both", limit: int = 20) -> str:
+    key = (key or "").strip()
+    if not key:
+        return "Key must not be empty."
+    limit = max(1, min(MAX_ROWS, limit))
+    direction = (direction or "both").lower()
+    where, args = [], []
+    if direction in ("out", "both"):
+        where.append("src_key = ?")
+        args.append(key)
+    if direction in ("in", "both"):
+        where.append("dst_key = ?")
+        args.append(key)
+    sql = f"""SELECT e.type, e.src_label, e.src_key, e.dst_label, e.dst_key,
+                     CASE WHEN e.src_key = ? THEN 'out' ELSE 'in' END AS dir
+              FROM edges e WHERE ({' OR '.join(where)})"""
+    params: list[Any] = [key] + args
+    if rel:
+        sql += " AND e.type = ?"
+        params.append(rel)
+    sql += " LIMIT ?"
+    params.append(limit)
+    with _connect() as conn:
+        rows = conn.execute(sql, params).fetchall()
+        if not rows:
+            qualifier = f" with relationship {rel}" if rel else ""
+            return f"'{key}' has no neighbors{qualifier}."
+        out = [f"# Neighbors of '{key}'" + (f" (relationship {rel})" if rel else "")]
+        for r in rows:
+            other_key = r["dst_key"] if r["dir"] == "out" else r["src_key"]
+            other_label = r["dst_label"] if r["dir"] == "out" else r["src_label"]
+            name = conn.execute("SELECT name FROM nodes WHERE key=? LIMIT 1", (other_key,)).fetchone()
+            arrow = "->" if r["dir"] == "out" else "<-"
+            out.append(f"- {arrow} {r['type']} [{other_label}] "
+                       f"{name['name'] if name else ''} `{other_key}`")
+    return _trim("\n".join(out))
+
+
+def read_query(sql: str, limit: int = 30) -> str:
+    s = (sql or "").strip().rstrip(";").strip()
+    if not s:
+        return "SQL must not be empty."
+    if not _SQL_OK.match(s):
+        return "Only SELECT / WITH queries are allowed (this graph database is read-only)."
+    if _SQL_BAD.search(s):
+        return "Write-operation keywords are not allowed. Only read-only queries are accepted."
+    if ";" in s:
+        return "Only one statement at a time is allowed."
+    limit = max(1, min(MAX_ROWS, limit))
+    try:
+        with _connect() as conn:
+            cur = conn.execute(s)
+            rows = cur.fetchmany(limit)
+            cols = [d[0] for d in (cur.description or [])]
+    except sqlite3.Error as exc:
+        return (f"SQL failed: {exc}\nAvailable tables: "
+                "nodes(id,label,key,name,props) / edges(id,type,src_label,src_key,dst_label,dst_key,props)")
+    if not rows:
+        return "The query returned no rows."
+    out = [" | ".join(cols), "-" * 40]
+    for r in rows:
+        out.append(" | ".join(str(_clip(r[c], 90)) for c in cols))
+    out.append(f"\n(At most {limit} rows returned; add a WHERE clause or use aggregation for more.)")
+    return _trim("\n".join(out))
+
+
+def prompt_section() -> str:
+    """Short graph section appended to the system prompt when the tool is enabled."""
+    if not available():
+        return ""
+    s = stats()
+    n, e = sum(s["labels"].values()), sum(s["rels"].values())
+    return (
+        "## Offline knowledge graph (graph_local)\n"
+        f"A bundled, offline copy of the TruthCross catalysis-degradation graph is available: "
+        f"{n} nodes / {e} edges across {len(s['labels'])} node labels and {len(s['rels'])} "
+        "relationship types. It needs no network or Neo4j connection.\n"
+        "For questions about catalysts, pollutants, degradation conditions, kinetics, paper "
+        "evidence or contradictory findings, query it before answering instead of inventing "
+        "numbers from memory:\n"
+        "1. graph_local(action=schema) - inspect labels, relationships and query workflow (call first);\n"
+        "2. graph_local(action=search, query=...) - find node keys by name/formula/paper_id;\n"
+        "3. graph_local(action=node|neighbors, key=...) - inspect properties and traverse edges;\n"
+        "4. graph_local(action=sql, sql=...) - read-only SQL for aggregation and multi-hop statistics.\n"
+        "Include the key node keys and source papers in the answer so they can be verified."
+    )
