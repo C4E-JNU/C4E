@@ -1,13 +1,12 @@
-# 归档脚本（2026-10-06 全流程体检归档）
+# Archived Scripts (archived 2026-10-06 during the full-pipeline review)
 
-这些脚本**全库零引用**（不被任何细则、档案或其它脚本 import / 调起），已从 `scripts/` 移出，
-保留仅为历史参考。**新流程不要再调用**。
+These scripts have **zero references anywhere in the repository** (they are not imported or invoked by any reference document, profile or other script) and have been moved out of `scripts/`. They are kept only as historical reference. **Do not call them in the current workflow.**
 
-| 脚本 | 说明 |
+| Script | Description |
 |---|---|
-| `fix_schema_nesting.py` | 早期「schema 嵌套修复」补丁（把顶层 `experiments` 塞回 `catalysts` 下）；现行结构由 `fenton-schema` 档案直出 + `step7_reconcile.py` 把关 |
-| `gen_package_prompts.py` | 手写包提示词生成；现行由 `step2b_task_packages.py` 出 `task.json`、包提示词由 `fenton-image/system.md` 定义 |
-| `pdf_extract_figures.py` | 早期散图抽图；现行 `step0c_clip_figures.py` 按 content_list 的 bbox 裁图 |
-| `setup_batch.py` | 旧批次脚手架 |
-| `step12_graph_enrich.py` | 图谱富化补丁；现行 `step10_graph_export.py` 直接算 `material_family` / `loading_pct`，故退化为历史批次补丁工具 |
-| `make_paper_report.py` | 更早的单篇报告生成器，被 `build_report.py` 取代（内含旧 `e3_flag` / `E1/E2` 口径，勿复用） |
+| `fix_schema_nesting.py` | Early "schema nesting fix" patch (moved a top-level `experiments` block back under `catalysts`); the current structure is emitted directly by the `fenton-schema` profile and checked by `step7_reconcile.py` |
+| `gen_package_prompts.py` | Hand-written package prompt generator; today `step2b_task_packages.py` emits `task.json` and package prompts are defined in `fenton-image/system.md` |
+| `pdf_extract_figures.py` | Early loose figure extractor; `step0c_clip_figures.py` now crops figures by bbox from `content_list` |
+| `setup_batch.py` | Old batch scaffolding |
+| `step12_graph_enrich.py` | Graph-enrichment patch; `step10_graph_export.py` now computes `material_family` / `loading_pct` directly, so this has been reduced to a historical-batch patch tool |
+| `make_paper_report.py` | Even earlier single-paper report generator, superseded by `build_report.py` (it contains the old `e3_flag` / `E1/E2` criteria — do not reuse) |

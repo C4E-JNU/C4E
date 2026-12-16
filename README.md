@@ -1,42 +1,42 @@
-# C4EAI · TruthCross — 组内科研辅助智能体
+# C4EAI · TruthCross — An In-House Research Assistant Agent
 
-一个面向科研辅助与共享知识库的多用户、多工具智能体。前端是纯静态 SPA，后端是 FastAPI；内置共享 Wiki、Neo4j 知识图谱检索、MinerU 文献批量解析、联网搜索、文件处理、代码执行与技能系统。
+A multi-user, multi-tool agent for research assistance and a shared knowledge base. The frontend is a pure static SPA and the backend is FastAPI. Built in are a shared Wiki, Neo4j knowledge-graph retrieval, MinerU batch PDF parsing, web search, file processing, code execution and a skill system.
 
-> 设计对齐 [Hermes Agent](https://github.com/NousResearch/hermes-agent)：工具能力由 OpenAI function-calling schema 提供，技能以 `<available_skills>` 简列注入系统提示词，详情按需 `skill_view` 读取。
-
----
-
-## 🧬 TruthCross · 端到端文献挖掘工作流
-
-本仓库同时内置 **TruthCross** —— 面向催化文献的端到端多模态数据挖掘与知识图谱工作流（[`skills/fenton-multiagent-mining/`](skills/fenton-multiagent-mining/SKILL.md)，v3.4.8）。它把「文献筛选 → 解析归档 → 图像挖掘 → 图文互证 → 节点对齐 → schema 填充 → 图谱入库」串成一条可复现的流水线，支持跨文献推理与文献持续入库。
-
-完整说明与使用声明见 **[TRUTHCross.md](TRUTHCross.md)**。
+> The design follows [Hermes Agent](https://github.com/NousResearch/hermes-agent): tool capabilities are supplied by OpenAI function-calling schemas, skills are listed briefly in the system prompt as `<available_skills>`, and their details are loaded on demand with `skill_view`.
 
 ---
 
-## ⚡ 快速启动（Windows）
+## 🧬 TruthCross · End-to-End Literature Mining Workflow
 
-### 方式一：clone 后一键启动（推荐）
+This repository also ships **TruthCross**, an end-to-end multimodal data-mining and knowledge-graph workflow for catalysis literature ([`skills/fenton-multiagent-mining/`](skills/fenton-multiagent-mining/SKILL.md), v3.4.8). It chains literature screening, parsing and archiving, figure mining, figure-text cross-verification, node alignment, schema filling and graph ingestion into one reproducible pipeline, with support for cross-paper reasoning and continuous ingestion.
+
+See **[TRUTHCross.md](TRUTHCross.md)** for the full description and usage statement.
+
+---
+
+## ⚡ Quick Start (Windows)
+
+### Option 1: Clone and launch with one click (recommended)
 
 ```bash
 git clone https://github.com/C4E-JNU/C4E.git
 cd C4E
-启动.bat
+start.bat
 ```
 
-首次运行 `启动.bat` 会自动做三件事：
+The first run of `start.bat` does three things automatically:
 
-1. 从本仓库的 [Releases](https://github.com/C4E-JNU/C4E/releases) 下载约 200 MB 的便携运行包（自带 Python 3.11、全部依赖和嵌入模型）；
-2. 解压到当前目录；
-3. 启动后端，并自动打开 <http://127.0.0.1:8080>。
+1. Downloads the ~200 MB portable runtime package from [Releases](https://github.com/C4E-JNU/C4E/releases) (bundling Python 3.11, all dependencies and embedding models);
+2. Extracts it into the current directory;
+3. Starts the backend and opens <http://127.0.0.1:8080> in your browser.
 
-第二次以后直接双击 `启动.bat` 即可，不再下载。若 Release 尚未上传，脚本会退回到使用系统 Python 创建 `.venv` 并安装依赖。
+From the second run onward, just double-click `start.bat`; it will not download again. If no Release has been uploaded, the script falls back to creating a `.venv` with the system Python and installing dependencies.
 
-### 方式二：直接下载便携包
+### Option 2: Download the portable package directly
 
-不想用 Git 的话，也可以从 [Releases](https://github.com/C4E-JNU/C4E/releases) 下载 `C4EAI-Portable.zip`，解压后双击 `启动.bat`。便携包不需要安装 Python。
+If you do not want to use Git, download `C4EAI-Portable.zip` from [Releases](https://github.com/C4E-JNU/C4E/releases), extract it and double-click `start.bat`. The portable package does not require an installed Python.
 
-### 方式三：源码运行（开发者）
+### Option 3: Run from source (developers)
 
 ```bash
 git clone https://github.com/C4E-JNU/C4E.git
@@ -49,17 +49,17 @@ cd ..
 python start.py
 ```
 
-启动后访问 <http://127.0.0.1:8080>。默认只监听本机；如需让同一局域网的手机/平板访问，设置 `C4EAI_HOST=0.0.0.0` 后再启动。
+Then visit <http://127.0.0.1:8080>. It listens on localhost only by default; to allow phones/tablets on the same LAN, set `C4EAI_HOST=0.0.0.0` before starting.
 
 ---
 
-## 🔧 首次配置
+## 🔧 First-Time Configuration
 
-打开页面右上角的「配置」面板：
+Open the **Config** panel in the top-right corner:
 
-1. **大模型（必填）**：DeepSeek、通义千问、OpenAI 或任意兼容 OpenAI 接口的服务，填写 Base URL、API Key、模型名。
-2. **Neo4j（可选）**：使用图谱功能时填写自己的实例。推荐把连接信息**硬编码**在
-   `backend/tools/neo4j_local.py`（该文件被 `.gitignore` 排除，不会进仓库、也不会打进便携包）：
+1. **LLM (required)**: DeepSeek, Qwen, OpenAI, or any OpenAI-compatible endpoint — supply the Base URL, API key and model name.
+2. **Neo4j (optional)**: supply your own instance if you use the graph features. We recommend **hardcoding** the connection in
+   `backend/tools/neo4j_local.py` (excluded by `.gitignore`, so it never enters the repository or the portable package):
 
    ```python
    NEO4J_URI = "neo4j+s://<instance>.databases.neo4j.io"
@@ -68,30 +68,27 @@ python start.py
    NEO4J_DATABASE = "<database>"
    ```
 
-   没有该文件时会退回 `skills/fenton-multiagent-mining/scripts/neo4j.env`；两者都没有，仍可在设置面板填写。
-   后端不读取 `NEO4J_*` 环境变量。连上后面板状态灯自动变绿，密码不会回传前端。
+   Without that file the backend falls back to `skills/fenton-multiagent-mining/scripts/neo4j.env`; if neither exists you can still fill in the connection in the settings panel. The backend does not read `NEO4J_*` environment variables. Once connected the status indicator turns green, and the password is never sent back to the frontend.
 
-   **便携包内置凭据（可选）**：`python scripts/make_neo4j_secret.py` 会把连接信息混淆后写到
-   `dist_private/neo4j_secret.py`，`build_portable.py` 构建时把它作为 `backend/tools/neo4j_secret.py`
-   打进 zip。解压后直接搜索不到明文 URI/密码；注意这是**可逆混淆**，不是哈希（哈希不可逆，软件就无法用它连库），
-   专门逆向仍可还原。要真正隔离，应改为服务端代理。
-3. **MinerU Token（可选）**：批量解析 PDF 时需要，需自备账号。
-4. **工具/技能**：按需钩选；启用 `fenton-multiagent-mining` 后可对指定文献目录发起 TruthCross 流水线。
+   **Bundled credentials for the portable package (optional)**: `python scripts/make_neo4j_secret.py` writes obfuscated connection details to
+   `dist_private/neo4j_secret.py`; `build_portable.py` packs it into the zip as `backend/tools/neo4j_secret.py`.
+   After extraction no plaintext URI/password is searchable; note this is **reversible obfuscation**, not hashing (a hash cannot be reversed, so the software could not use it to connect). A determined attacker can still recover it. For real isolation, use a server-side proxy.
+3. **MinerU token (optional)**: needed for batch PDF parsing; you must supply your own account.
+4. **Tools / skills**: enable as needed. With `fenton-multiagent-mining` enabled you can launch the TruthCross pipeline against a chosen literature directory.
 
-> 如果升级后仍有工具没默认打开，点「工具」标题旁的 **全选 / Select all**，或在浏览器控制台执行
-> `localStorage.removeItem('ragagent-agent-config')` 后刷新页面。新版本会把旧存档迁移到
-> `settingsRev=3`，一次性启用 `graph_query`、`delegate_task`、文件与终端工具。
+> If some tools are still off after an upgrade, click **Select all** next to the "Tools" heading, or run
+> `localStorage.removeItem('ragagent-agent-config')` in the browser console and refresh. New versions migrate old saved settings to
+> `settingsRev=3`, enabling `graph_query`, `delegate_task` and the file/terminal tools in one pass.
 
-### 图谱向量维度
+### Graph vector dimension
 
-应用默认使用 `BAAI/bge-small-zh-v1.5`（**512 维**）。如果你导入的旧图谱里向量索引是 384 维，
-`graph_query` 的向量检索会报维度不匹配。先运行只读检查：
+The application uses `BAAI/bge-small-zh-v1.5` by default (**512 dimensions**). If an imported older graph has 384-dimensional vector indexes, vector search in `graph_query` will report a dimension mismatch. Run a read-only check first:
 
 ```bash
 python scripts/check_vector_compat.py --env skills/fenton-multiagent-mining/scripts/neo4j.env
 ```
 
-确认需要重建后，再执行（会删除并重建 5 个向量索引，然后重新嵌入节点，耗时取决于节点数）：
+If rebuilding is needed, run the following (it deletes and recreates five vector indexes, then re-embeds nodes; runtime depends on the node count):
 
 ```bash
 python scripts/rebuild_graph_embeddings.py --env skills/fenton-multiagent-mining/scripts/neo4j.env --apply
@@ -99,78 +96,78 @@ python scripts/rebuild_graph_embeddings.py --env skills/fenton-multiagent-mining
 
 ---
 
-## 📚 文档
+## 📚 Documentation
 
-| 文档 | 什么时候读 |
+| Document | When to read it |
 |---|---|
-| [TRUTHCross.md](TRUTHCross.md) | TruthCross 的能力、部署、上手示例与使用声明 |
-| [CHANGELOG.md](CHANGELOG.md) | 想知道"某处为什么这么写" —— 按日期记录改动原因与影响文件 |
-| [项目架构说明.md](项目架构说明.md) | 要改代码 —— 前后端文件职责、API 全表、核心链路 |
+| [TRUTHCross.md](TRUTHCross.md) | TruthCross capabilities, deployment, walkthrough and usage statement |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | Before changing code — frontend/backend file responsibilities, complete API table, core flows |
+| [CHANGELOG.md](CHANGELOG.md) | To understand "why is it written this way" — dated change log with reasons and affected files |
 
 ---
 
-## ✨ 功能
+## ✨ Features
 
-| 模块 | 说明 |
+| Module | Description |
 |---|---|
-| 🧠 **Agent 引擎** | 手搓流式（custom）与 LangChain 两套引擎 |
-| 🌐 **知识图谱** | Neo4j 查询（graph_query：schema / cypher / search） |
-| 📄 **文献解析** | MinerU v4 批量 PDF→Markdown |
-| 🔍 **联网搜索** | web_search / web_extract，免费 Bing 抓取无 key |
-| 📎 **文件解析** | pdf / docx / xlsx / xls / pptx / odt / txt |
-| 🖼️ **图片多模态** | 后端自动转 base64 交给视觉模型 |
-| 💻 **代码执行** | run_code（沙箱） + terminal（项目真实环境） |
-| 🗂️ **文件工具** | read_file / write_file / list_files |
-| 💾 **技能系统** | SKILL.md + skill_view / skill_write |
-| 🎛️ **权限模式** | 安全 / 询问 / 完全访问 |
-| 🔤 **工具/技能钩选** | 配置面板中按分组动态钩选 |
+| 🧠 **Agent engine** | Both a hand-written streaming engine (custom) and LangChain |
+| 🌐 **Knowledge graph** | `graph_query` (Neo4j: schema / cypher / search) and `graph_local` (bundled offline SQLite graph: schema / search / node / neighbors / sql; no network or Neo4j required) |
+| 📄 **Literature parsing** | MinerU v4 batch PDF → Markdown |
+| 🔍 **Web search** | `web_search` / `web_extract`, free Bing scraping without an API key |
+| 📎 **File parsing** | pdf / docx / xlsx / xls / pptx / odt / txt |
+| 🖼️ **Image multimodal** | Backend converts images to base64 for the vision model |
+| 💻 **Code execution** | `run_code` (sandbox) + `terminal` (real project environment) |
+| 🗂️ **File tools** | `read_file` / `write_file` / `list_files` |
+| 💾 **Skill system** | SKILL.md + `skill_view` / `skill_write` |
+| 🎛️ **Permission modes** | safe / ask / full access |
+| 🔤 **Tool / skill selection** | Grouped checkboxes in the config panel |
 
 ---
 
-## 🏗️ 架构
+## 🏗️ Architecture
 
 ```
-前端（静态 SPA）                    后端（FastAPI, :8080）
-┌─────────────────────┐     ┌─────────────────────────────┐
-│ index.html / js/*   │     │ app.py  (全部 /api/* 端点)    │
-│  messages.js 渲染   │     │  agent/agent.py              │
-│  graph_rag.js Agent │ ←→  │    stream_agent (手搓)       │
-│  agent_config.js 配置│ SSE  │    stream_agent_lc (LangChain)│
-│  工具/技能动态钩选   │     │  agent/tools.py tools_registry│
-└─────────────────────┘     │  tools/  (16 个后端工具)      │
-                            └─────────────────────────────┘
+Frontend (static SPA)                   Backend (FastAPI, :8080)
+┌─────────────────────┐     ┌──────────────────────────────────┐
+│ index.html / js/*   │     │ app.py  (all /api/* endpoints)   │
+│  messages.js render │     │  agent/agent.py                  │
+│  graph_rag.js Agent │ ←→  │    stream_agent (custom)         │
+│  agent_config.js    │ SSE │    stream_agent_lc (LangChain)   │
+│  tool/skill toggles │     │  agent/tools.py tools_registry   │
+└─────────────────────┘     │  tools/  (backend tools)         │
+                            └──────────────────────────────────┘
 ```
 
-详见 [项目架构说明.md](项目架构说明.md)。
+See [ARCHITECTURE.md](ARCHITECTURE.md) for details.
 
 ---
 
-## 📦 维护者：生成便携包
+## 📦 Maintainers: Building the Portable Package
 
-便携包由 `scripts/build_portable.py` 从当前仓库源码 + 一个已安装依赖的 Python 运行时生成：
+`scripts/build_portable.py` builds the package from this repository's source plus a Python runtime with dependencies already installed:
 
 ```bash
 python scripts/build_portable.py --runtime D:\C4EAI-build\payload --out dist\C4EAI-Portable.zip
 ```
 
-然后把 `dist\C4EAI-Portable.zip` 上传到 GitHub Releases，资产名保持为 `C4EAI-Portable.zip`。`启动.bat` 会通过 `releases/latest/download/C4EAI-Portable.zip` 自动获取它。
+Then upload `dist\C4EAI-Portable.zip` to GitHub Releases, keeping the asset name `C4EAI-Portable.zip`. `start.bat` fetches it via `releases/latest/download/C4EAI-Portable.zip`.
 
 ---
 
-## 🔐 安全说明
+## 🔐 Security Notes
 
-- 仓库不包含任何真实 API Key、Neo4j 密码或内网地址；请在本地配置。
-- `.env`、`neo4j.env`、`workspace/`、`model_cache/`、`python/` 均已被 `.gitignore` 排除。
-- 智能体具备文件读写与终端执行能力，建议在独立目录或容器中运行，并提前备份重要数据。
+- The repository contains no real API keys, Neo4j passwords or internal addresses; configure those locally.
+- `.env`, `neo4j.env`, `workspace/`, `model_cache/` and `python/` are all excluded by `.gitignore`.
+- The agent can read/write files and run terminal commands. Run it in an isolated directory or container, and back up important data first.
 
 ---
 
 ## 📄 LICENSE
 
-本项目采用 [MIT License](LICENSE)。
+This project is released under the [MIT License](LICENSE).
 
-## 🙏 致谢
+## 🙏 Acknowledgements
 
-- 架构与设计借鉴 [Hermes Agent](https://github.com/NousResearch/hermes-agent)
-- MinerU：PDF 解析
-- LangChain：Agent 框架（可选引擎）
+- Architecture and design inspired by [Hermes Agent](https://github.com/NousResearch/hermes-agent)
+- MinerU: PDF parsing
+- LangChain: agent framework (optional engine)

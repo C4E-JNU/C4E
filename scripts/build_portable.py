@@ -25,7 +25,7 @@ SKIP_DIRS = {
 }
 SKIP_FILES = {
     "deploy_cloud.py", "C4EAI_hosts设置.bat", "共享库部署指南.md",
-    "CHANGELOG.md", "项目架构说明.md", "设计方案-账号存储v2.md",
+    "CHANGELOG.md", "项目架构说明.md", "ARCHITECTURE.md", "设计方案-账号存储v2.md",
     "_move_lit.py", "一键打包.bat", "智能体使用指南.html", ".gitignore",
     "自动补",
     "neo4j.env", "run_translate.py", "server.py",
