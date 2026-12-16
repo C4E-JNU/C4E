@@ -25,9 +25,9 @@ SKIP_DIRS = {
 }
 SKIP_FILES = {
     "deploy_cloud.py", "C4EAI_hosts设置.bat", "共享库部署指南.md",
-    "CHANGELOG.md", "项目架构说明.md", "ARCHITECTURE.md", "设计方案-账号存储v2.md",
-    "_move_lit.py", "一键打包.bat", "智能体使用指南.html", ".gitignore",
-    "自动补",
+    "CHANGELOG.md", "项目架构说明.md", "ARCHITECTURE.md",
+    "_move_lit.py", "build_release.bat", "USER_GUIDE.html", ".gitignore",
+    "启动.bat", "一键打包.bat", "智能体使用指南.html", "自动补",
     "neo4j.env", "run_translate.py", "server.py",
 }
 SKIP_SUFFIXES = (".pyc", ".pyo", ".log", ".tmp", ".bak")
@@ -119,12 +119,12 @@ def main() -> int:
             "C4EAI portable package\n"
             "======================\n\n"
             "1. Extract this zip to a normal folder on disk.\n"
-            "2. Double-click 启动.bat (or C4EAI.exe).\n"
+            "2. Double-click bootstrap.bat (or C4EAI.exe).\n"
             "3. The browser opens http://127.0.0.1:8080 automatically.\n\n"
             "The bundled python\\ folder contains Python 3.11 and all dependencies.\n"
             "Your data is stored under workspace\\; back it up by copying that folder.\n"
         )
-        zf.writestr("使用说明.txt", readme)
+        zf.writestr("README.txt", readme)
 
     size = out.stat().st_size
     print(f"done: {size / 1024 / 1024:.1f} MB")

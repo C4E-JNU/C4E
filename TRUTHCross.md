@@ -36,6 +36,10 @@ Then enable `fenton-multiagent-mining` in the tool/skill toggles to launch minin
 
 An **offline bundled graph** is also included: `graph_local` queries a compressed SQLite copy of the curated graph (46,289 nodes / 100,874 edges) with no network, Neo4j instance or credentials required. Use `action=schema | search | node | neighbors | sql`; the database is read-only.
 
+### Generalizing the workflow
+
+The Fenton pipeline doubles as a design exemplar. The `mining-workflow-builder` skill reads its orchestration, subagent profiles and scripts, then generates a domain-specific, multi-source cross-verification workflow for other chemistry topics. It writes new skills with `skill_write` and new subagent profiles with `subagent_profile_write`; generated profiles are picked up by `delegate_task` without a backend restart.
+
 ---
 
 ## Walkthrough

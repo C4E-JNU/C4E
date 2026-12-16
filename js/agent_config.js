@@ -12,7 +12,7 @@ const TOOL_GROUPS = [
     { name: t('agentcfg.gr.github'), tools: ['gh_repo_info', 'gh_list_dir', 'gh_read_file', 'gh_search_repos', 'gh_search_code', 'gh_download_tarball'] },
     { name: t('agentcfg.gr.memory'), tools: ['search_history', 'conversation_notes'] },
     { name: t('agentcfg.gr.task'), tools: ['todo'] },
-    { name: t('agentcfg.gr.subagent'), tools: ['delegate_task'] },
+    { name: t('agentcfg.gr.subagent'), tools: ['delegate_task', 'list_subagent_templates', 'subagent_profile_write'] },
     { name: t('agentcfg.gr.documents'), tools: ['mineru_parse'] },
     { name: 'XWiki', tools: ['wiki_read', 'wiki_write'] },
 ];
@@ -326,7 +326,7 @@ function loadAgentConfigFromLocal() {
                 state.agentConfig.enabledTools = TOOL_GROUPS.flatMap(g => g.tools);
                 state.agentConfig.loadedSkills = ['self-modify', 'mineru-agent-parse', 'literature-translate',
                     'literature-contradiction', 'literature-search', 'code-search', 'document-entry',
-                    'fenton-multiagent-mining'];
+                    'fenton-multiagent-mining', 'mining-workflow-builder'];
                 state.agentConfig.maxRounds = 0;
                 state.agentConfig.settingsRev = 3;
                 state.settings.timeoutNudge = 0; state.settings.timeoutWarn = 0; state.settings.timeoutAbort = 86400;
@@ -351,6 +351,22 @@ function loadAgentConfigFromLocal() {
                 et2.add('graph_local');
                 state.agentConfig.enabledTools = Array.from(et2);
                 state.agentConfig.localGraphRev = 1;
+                saveAgentConfigToLocal();
+            }
+            // Subagent builder tools: one-time migration for saved configs.
+            if (parsed.subagentBuilderRev !== 1) {
+                const et3 = new Set(state.agentConfig.enabledTools || []);
+                et3.add('list_subagent_templates');
+                et3.add('subagent_profile_write');
+                state.agentConfig.enabledTools = Array.from(et3);
+                state.agentConfig.subagentBuilderRev = 1;
+                saveAgentConfigToLocal();
+            }
+            if (parsed.miningBuilderSkillRev !== 1) {
+                const ls = new Set(state.agentConfig.loadedSkills || []);
+                ls.add('mining-workflow-builder');
+                state.agentConfig.loadedSkills = Array.from(ls);
+                state.agentConfig.miningBuilderSkillRev = 1;
                 saveAgentConfigToLocal();
             }
         }

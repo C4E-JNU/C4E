@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title C4EAI
+title C4EAI Bootstrap
 
 if exist "%~dp0python\python.exe" goto run
 if exist "%~dp0.venv\Scripts\python.exe" goto run

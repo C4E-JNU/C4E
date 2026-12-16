@@ -10,7 +10,11 @@ A multi-user, multi-tool agent for research assistance and a shared knowledge ba
 
 This repository also ships **TruthCross**, an end-to-end multimodal data-mining and knowledge-graph workflow for catalysis literature ([`skills/fenton-multiagent-mining/`](skills/fenton-multiagent-mining/SKILL.md), v3.4.8). It chains literature screening, parsing and archiving, figure mining, figure-text cross-verification, node alignment, schema filling and graph ingestion into one reproducible pipeline, with support for cross-paper reasoning and continuous ingestion.
 
-See **[TRUTHCross.md](TRUTHCross.md)** for the full description and usage statement.
+See **[TRUTHCross.md](TRUTHCross.md)** for the full description and usage statement. For help using the agent itself, see the **[User Guide](USER_GUIDE.html)**.
+
+### Building a workflow for a new chemistry domain
+
+The Fenton pipeline is also a **reference design**. The [`mining-workflow-builder`](skills/mining-workflow-builder/SKILL.md) skill teaches the agent to read that skill, its subagent profiles and its scripts, then generate a task-specific high-precision, multi-source cross-verification workflow for a different domain (adsorption, photocatalysis, batteries, etc.). Generation uses `list_subagent_templates` + `subagent_profile_write` (new subagent profiles under `backend/agents/`, available immediately) together with `skill_write`. Just ask the agent to "build a mining workflow for <your domain>" and supply a sample literature directory for validation.
 
 ---
 
@@ -118,7 +122,7 @@ python scripts/rebuild_graph_embeddings.py --env skills/fenton-multiagent-mining
 | 🖼️ **Image multimodal** | Backend converts images to base64 for the vision model |
 | 💻 **Code execution** | `run_code` (sandbox) + `terminal` (real project environment) |
 | 🗂️ **File tools** | `read_file` / `write_file` / `list_files` |
-| 💾 **Skill system** | SKILL.md + `skill_view` / `skill_write` |
+| 💾 **Skill system** | SKILL.md + `skill_view` / `skill_write`; subagent generation via `subagent_profile_write` |
 | 🎛️ **Permission modes** | safe / ask / full access |
 | 🔤 **Tool / skill selection** | Grouped checkboxes in the config panel |
 

@@ -1,6 +1,11 @@
 {
   "skills": [
     {
+      "name": "mining-workflow-builder",
+      "description": "Build a task-specific, high-precision multi-source cross-verified workflow for general chemical literature mining. Use when the user asks for multimodal literature mining, data extraction, contradiction auditing or knowledge-graph construction on a chemistry domain other than (or beyond) heterogeneous Fenton, or asks to turn the Fenton demonstration into a reusable workflow for their own topic.",
+      "version": "1.0.0"
+    },
+    {
       "name": "mineru-agent-parse",
       "description": "把 PDF 解析并归档成'全文+按图注编号的图表文件夹'，产出 00_full_cleaned.md 与 00_images_map.json 清单，供图文互证与数据挖掘使用。需配 MinerU Token。",
       "version": "4.2.0"

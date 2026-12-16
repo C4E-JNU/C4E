@@ -44,14 +44,16 @@
 
             // 智能体配置
             agentConfig: {
-                enabledTools: ['graph_query', 'graph_local', 'shared_search', 'shared_upload', 'web_search', 'web_extract', 'skill_list', 'skill_view', 'skill_write', 'read_file', 'write_file', 'list_files', 'list_outputs', 'search_files', 'find_files', 'edit_file', 'run_code', 'terminal', 'crossref_lookup', 'arxiv_search', 'semantic_scholar_search', 'gh_repo_info', 'gh_list_dir', 'gh_read_file', 'gh_search_repos', 'gh_search_code', 'gh_download_tarball', 'search_history', 'conversation_notes', 'todo', 'delegate_task', 'mineru_parse', 'wiki_read', 'wiki_write'],   // 默认全开（用户 2026-09-28：除访问权限外一律放开）
-                loadedSkills: ['self-modify', 'mineru-agent-parse', 'literature-translate', 'literature-contradiction', 'literature-search', 'code-search', 'document-entry'],
+                enabledTools: ['graph_query', 'graph_local', 'shared_search', 'shared_upload', 'web_search', 'web_extract', 'skill_list', 'skill_view', 'skill_write', 'read_file', 'write_file', 'list_files', 'list_outputs', 'search_files', 'find_files', 'edit_file', 'run_code', 'terminal', 'crossref_lookup', 'arxiv_search', 'semantic_scholar_search', 'gh_repo_info', 'gh_list_dir', 'gh_read_file', 'gh_search_repos', 'gh_search_code', 'gh_download_tarball', 'search_history', 'conversation_notes', 'todo', 'delegate_task', 'list_subagent_templates', 'subagent_profile_write', 'mineru_parse', 'wiki_read', 'wiki_write'],   // 默认全开（用户 2026-09-28：除访问权限外一律放开）
+                loadedSkills: ['self-modify', 'mineru-agent-parse', 'literature-translate', 'literature-contradiction', 'literature-search', 'code-search', 'document-entry', 'mining-workflow-builder'],
                 permissionMode: 'safe',
                 engine: 'custom',          // custom=裸API手写循环 / langchain=LangChain流式
                 maxRounds: 0,              // 0=无限轮次（用户 2026-09-28 定）
                 settingsRev: 3,            // 旧存档迁移版本：3 = 默认全工具（含 delegate_task / 文件 / 终端）
                 wikiRev: 1,                // 一次性迁移守卫：已补入 wiki_read / wiki_write
                 localGraphRev: 1,          // 一次性迁移守卫：已补入离线内置图谱 graph_local
+                subagentBuilderRev: 1,     // 一次性迁移守卫：已补入 list_subagent_templates / subagent_profile_write
+                miningBuilderSkillRev: 1,  // 一次性迁移守卫：已补入 mining-workflow-builder 技能
             },
 
             // 模型设置

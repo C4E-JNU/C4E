@@ -1,7 +1,7 @@
 """C4EAI 桌面版 —— 同一个后端，装进 Windows 原生窗口（WebView2），不依赖浏览器。
 
 双击 C4EAI.exe 即启动：
-  1. 后台线程起 uvicorn（与 start.py / 启动.bat 同一套配置，含 Windows 必需的 Selector 循环）
+  1. 后台线程起 uvicorn（与 start.py / bootstrap.bat 同一套配置，含 Windows 必需的 Selector 循环）
   2. 后端就绪后开原生窗口；远程访问隧道在后台连，不拖慢窗口出现
   3. 关掉窗口即退出（后端是守护线程，随之结束）
 

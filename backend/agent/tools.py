@@ -19,6 +19,7 @@ from tools.neo4j_tools import (
 from tools import local_graph as _local_graph
 from tools.web_tools import web_search as _web_search, web_extract as _web_extract
 from tools.skill_tools import skill_list as _skill_list, skill_view as _skill_view, skill_write as _skill_write
+from tools.agent_tools import subagent_profile_write as _subagent_profile_write, list_subagent_templates as _list_subagent_templates
 from tools.code_sandbox import run_python as _run_python
 from tools.terminal_tool import terminal as _terminal
 from tools.file_tools import read_file as _read_file, write_file as _write_file, list_files as _list_files
@@ -133,6 +134,13 @@ class SkillWriteParams(BaseModel):
     name: str = Field(description="技能名（作为 skills/<name>/ 目录名，不能含 / 或 \\\\\\\\）")
     content: str = Field(description="文件完整内容；写 SKILL.md 时需含 YAML frontmatter（name/description/version）")
     file_path: str = Field(default="SKILL.md", description="子文件路径（如 references/x.md、templates/x、scripts/x.py），默认 SKILL.md")
+
+class SubagentWriteParams(BaseModel):
+    name: str = Field(description="子智能体档案名（kebab-case，如 general-mining-screener）；对应 backend/agents/<name>/")
+    file_path: str = Field(default="system.md", description="要写的文件：agent.json / system.md / skills/SKILL.md / skills/index.json / tools/README.md")
+    content: str = Field(description="文件完整内容；agent.json 必须是合法 JSON 对象，system.md 是完整角色提示词")
+    overwrite: bool = Field(default=False, description="文件已存在时是否覆盖；默认拒绝覆盖以防误删既有档案")
+
 
 class SearchMemoryParams(BaseModel):
     query: str = Field(description="搜索关键词，例如: '实验记录 仪器标定'")
@@ -463,6 +471,34 @@ tools_registry["skill_write"] = _make_async_tool(
     ),
     args_schema=SkillWriteParams,
     func=_skill_write,
+)
+
+tools_registry["subagent_profile_write"] = _make_async_tool(
+    name="subagent_profile_write",
+    description=(
+        "Create a new subagent profile (backend/agents/<name>/agent.json + system.md, optional private "
+        "skills/tools files). The new profile becomes available to delegate_task immediately — no restart.\n\n"
+        "WHEN to use: the user asks for a custom subagent, or a workflow you are building needs dedicated "
+        "roles (screener / extractor / verifier / arbiter / auditor ...). Pair it with the "
+        "mining-workflow-builder skill for literature-mining workflows.\n\n"
+        "HOW: (1) Read exemplar profiles first — call list_subagent_templates() for the list, then "
+        "read_file('backend/agents/fenton-<role>/system.md' and 'agent.json') to copy the structure. "
+        "(2) Write system.md with the role's rules, evidence requirements and a machine-readable "
+        "【STATUS】/【MISSING】/【CONFIDENCE】 line. (3) Write agent.json with title, description, "
+        "skills/tools allowlists and params. (4) Call skill_write to create the coordinating skill if needed.\n\n"
+        "Names must be lowercase kebab-case. Set overwrite=True only when intentionally replacing a file."
+    ),
+    args_schema=SubagentWriteParams,
+    func=_subagent_profile_write,
+)
+
+tools_registry["list_subagent_templates"] = StructuredTool.from_function(
+    name="list_subagent_templates",
+    description=(
+        "List the Fenton exemplar subagent profiles and builder skill paths that can be read as templates "
+        "before generating a new workflow. Call this first when asked to build a custom mining workflow."
+    ),
+    coroutine=_list_subagent_templates,
 )
 
 # ── todo 实现 ─────────────────────────────────────

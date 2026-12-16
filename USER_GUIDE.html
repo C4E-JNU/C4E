@@ -1,0 +1,730 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>C4EAI User Guide Get the Most Out of Me</title>
+<style>
+  :root{
+    --ink:#1e293b;
+    --ink-soft:#475569;
+    --ink-mute:#64748b;
+    --bg:#f6f7fb;
+    --card:#ffffff;
+    --line:#e2e8f0;
+    --brand:#6366f1;
+    --brand-deep:#4f46e5;
+    --cyan:#06b6d4;
+    --ok:#10b981;
+    --warn:#f59e0b;
+    --bad:#ef4444;
+    --hero-ink:#e0e7ff;
+    --radius:16px;
+    --shadow:0 1px 3px rgba(15,23,42,.06),0 8px 24px rgba(15,23,42,.06);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{scroll-behavior:smooth;scroll-padding-top:76px}
+  body{
+    font-family:"Segoe UI","PingFang SC","Microsoft YaHei","Source Han Sans SC",sans-serif;
+    background:var(--bg);color:var(--ink);line-height:1.75;font-size:16px;
+  }
+  /* ---------- Top navigation ---------- */
+  .topbar{
+    position:sticky;top:0;z-index:50;
+    background:rgba(255,255,255,.9);backdrop-filter:blur(10px);
+    border-bottom:1px solid var(--line);
+  }
+  .topbar-inner{
+    max-width:1080px;margin:0 auto;padding:0 24px;
+    display:flex;align-items:center;gap:20px;height:56px;
+  }
+  .logo{display:flex;align-items:center;gap:10px;font-weight:700;color:var(--ink);text-decoration:none;white-space:nowrap}
+  .logo .dot{
+    width:28px;height:28px;border-radius:9px;flex:none;
+    background:linear-gradient(135deg,var(--brand),var(--cyan));
+    display:flex;align-items:center;justify-content:center;
+    color:#fff;font-size:14px;font-weight:800;
+  }
+  .topnav{display:flex;gap:4px;margin-left:auto;overflow-x:auto}
+  .topnav a{
+    color:var(--ink-mute);text-decoration:none;font-size:14px;
+    padding:6px 12px;border-radius:99px;white-space:nowrap;transition:.2s;
+  }
+  .topnav a:hover{color:var(--brand-deep);background:#eef2ff}
+  .topnav a.active{color:var(--brand-deep);background:#eef2ff;font-weight:600}
+  @media(max-width:720px){.topnav{display:none}}
+
+  /* ---------- Hero ---------- */
+  .hero{
+    background:
+      radial-gradient(900px 400px at 85% -10%,rgba(6,182,212,.35),transparent 60%),
+      radial-gradient(700px 500px at 10% 110%,rgba(99,102,241,.4),transparent 60%),
+      linear-gradient(140deg,#111827 0%,#1e1b4b 55%,#312e81 100%);
+    color:#fff;padding:72px 24px 88px;
+  }
+  .hero-inner{max-width:1080px;margin:0 auto;display:grid;grid-template-columns:1.15fr .85fr;gap:48px;align-items:center}
+  @media(max-width:880px){.hero-inner{grid-template-columns:1fr}}
+  .hero-badge{
+    display:inline-flex;align-items:center;gap:8px;
+    background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.2);
+    padding:6px 14px;border-radius:99px;font-size:13px;color:#c7d2fe;margin-bottom:22px;
+  }
+  .hero-badge .pulse{width:8px;height:8px;border-radius:50%;background:#34d399;box-shadow:0 0 0 0 rgba(52,211,153,.6);animation:pulse 2s infinite}
+  @keyframes pulse{70%{box-shadow:0 0 0 8px rgba(52,211,153,0)}100%{box-shadow:0 0 0 0 rgba(52,211,153,0)}}
+  .hero h1{font-size:clamp(30px,4.5vw,46px);line-height:1.25;font-weight:800;letter-spacing:.5px}
+  .hero h1 .grad{background:linear-gradient(90deg,#a5b4fc,#67e8f9);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .hero p.sub{margin-top:18px;font-size:17px;color:#c7d2fe;max-width:56ch}
+  .hero .chips{display:flex;flex-wrap:wrap;gap:10px;margin-top:26px}
+  .hero .chip{
+    background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);
+    padding:7px 14px;border-radius:99px;font-size:13.5px;color:#e0e7ff;
+  }
+  .hero .cta{margin-top:30px;display:flex;gap:14px;flex-wrap:wrap}
+  .btn{
+    display:inline-flex;align-items:center;gap:8px;text-decoration:none;
+    padding:12px 22px;border-radius:12px;font-size:15px;font-weight:600;transition:.2s;border:0;cursor:pointer;
+  }
+  .btn-primary{background:linear-gradient(90deg,var(--brand),var(--cyan));color:#fff;box-shadow:0 8px 24px rgba(79,70,229,.4)}
+  .btn-primary:hover{transform:translateY(-2px);box-shadow:0 12px 28px rgba(79,70,229,.5)}
+  .btn-ghost{background:rgba(255,255,255,.1);color:#e0e7ff;border:1px solid rgba(255,255,255,.25)}
+  .btn-ghost:hover{background:rgba(255,255,255,.18)}
+
+  /* Hero right side: sample conversation */
+  .chat-demo{
+    background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.15);
+    border-radius:20px;padding:18px;backdrop-filter:blur(6px);
+    box-shadow:0 24px 60px rgba(0,0,0,.35);
+  }
+  .chat-head{display:flex;align-items:center;gap:8px;padding:2px 6px 14px}
+  .chat-head i{width:10px;height:10px;border-radius:50%;display:inline-block}
+  .chat-head i:nth-child(1){background:#f87171}.chat-head i:nth-child(2){background:#fbbf24}.chat-head i:nth-child(3){background:#34d399}
+  .chat-head span{margin-left:8px;font-size:12.5px;color:#a5b4fc}
+  .msg{max-width:88%;padding:11px 15px;border-radius:14px;font-size:14px;line-height:1.65;margin-bottom:12px}
+  .msg.user{background:rgba(255,255,255,.92);color:#1e293b;margin-left:auto;border-bottom-right-radius:4px}
+  .msg.agent{background:rgba(99,102,241,.22);border:1px solid rgba(129,140,248,.35);color:#e0e7ff;border-bottom-left-radius:4px}
+  .toolchip{
+    display:inline-flex;align-items:center;gap:6px;margin:3px 4px 3px 0;
+    background:rgba(6,182,212,.18);border:1px solid rgba(34,211,238,.4);
+    color:#a5f3fc;font-size:12px;padding:3px 10px;border-radius:99px;
+    font-family:Consolas,Menlo,monospace;
+  }
+  .msg .final{margin-top:8px;padding-top:8px;border-top:1px dashed rgba(255,255,255,.25);color:#fff}
+
+  /* ---------- Common sections ---------- */
+  section{max-width:1080px;margin:0 auto;padding:64px 24px 8px}
+  .sec-tag{
+    display:inline-block;font-size:13px;font-weight:700;letter-spacing:2px;
+    color:var(--brand-deep);background:#eef2ff;padding:4px 14px;border-radius:99px;margin-bottom:14px;
+  }
+  h2{font-size:clamp(24px,3vw,32px);font-weight:800;line-height:1.35}
+  .sec-sub{color:var(--ink-mute);margin-top:10px;max-width:70ch}
+  .grid{display:grid;gap:18px;margin-top:34px}
+  .g3{grid-template-columns:repeat(3,1fr)}
+  .g2{grid-template-columns:repeat(2,1fr)}
+  @media(max-width:880px){.g3{grid-template-columns:repeat(2,1fr)}}
+  @media(max-width:600px){.g3,.g2{grid-template-columns:1fr}}
+  .card{
+    background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+    padding:22px;box-shadow:var(--shadow);transition:.25s;
+  }
+  .card:hover{transform:translateY(-3px);box-shadow:0 4px 10px rgba(15,23,42,.08),0 16px 36px rgba(15,23,42,.1)}
+  .card .icon{font-size:26px;width:52px;height:52px;border-radius:14px;display:flex;align-items:center;justify-content:center;margin-bottom:14px}
+  .card h3{font-size:17px;font-weight:700;margin-bottom:6px}
+  .card p{font-size:14px;color:var(--ink-soft)}
+  .card .tools{margin-top:12px;display:flex;flex-wrap:wrap;gap:6px}
+  .tool-tag{
+    font-family:Consolas,Menlo,monospace;font-size:11.5px;
+    background:#f1f5f9;border:1px solid var(--line);color:#475569;
+    padding:2px 8px;border-radius:6px;
+  }
+  .i-indigo{background:#eef2ff}.i-cyan{background:#ecfeff}.i-amber{background:#fffbeb}
+  .i-green{background:#ecfdf5}.i-rose{background:#fff1f2}.i-violet{background:#f5f3ff}
+  .i-sky{background:#f0f9ff}.i-slate{background:#f8fafc}
+
+  /* ---------- Comparison blocks ---------- */
+  .vs-box{border-radius:var(--radius);padding:20px;border:1px solid}
+  .vs-bad{background:#fff7f7;border-color:#fecaca}
+  .vs-good{background:#f0fdf4;border-color:#bbf7d0}
+  .vs-head{display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px;margin-bottom:10px}
+  .vs-bad .vs-head{color:#b91c1c}.vs-good .vs-head{color:#15803d}
+  .vs-box p{font-size:14.5px;color:var(--ink-soft)}
+  .vs-box .why{margin-top:10px;font-size:13px;padding:8px 12px;border-radius:10px}
+  .vs-bad .why{background:#fee2e2;color:#991b1b}
+  .vs-good .why{background:#dcfce7;color:#166534}
+
+  /* ---------- Loop diagram ---------- */
+  .loop-wrap{display:grid;grid-template-columns:1.05fr .95fr;gap:36px;margin-top:34px;align-items:center}
+  @media(max-width:880px){.loop-wrap{grid-template-columns:1fr}}
+  .loop-steps{display:flex;flex-direction:column;gap:0}
+  .lstep{display:flex;gap:16px;position:relative;padding-bottom:22px}
+  .lstep:last-child{padding-bottom:0}
+  .lstep::before{content:"";position:absolute;left:19px;top:40px;bottom:0;width:2px;background:linear-gradient(#c7d2fe,#e0e7ff)}
+  .lstep:last-child::before{display:none}
+  .lnum{
+    width:40px;height:40px;border-radius:12px;flex:none;z-index:1;
+    background:linear-gradient(135deg,var(--brand),var(--cyan));color:#fff;
+    display:flex;align-items:center;justify-content:center;font-weight:800;font-size:16px;
+    box-shadow:0 4px 12px rgba(79,70,229,.3);
+  }
+  .lstep h4{font-size:16px;font-weight:700}
+  .lstep p{font-size:14px;color:var(--ink-soft);margin-top:2px}
+  .lstep .back{
+    margin-left:56px;margin-top:-12px;margin-bottom:18px;font-size:13px;color:var(--brand-deep);
+    background:#eef2ff;border:1px dashed #c7d2fe;border-radius:10px;padding:6px 12px;display:inline-block;
+  }
+
+  /* ---------- Prompting rules ---------- */
+  .rule{display:flex;gap:18px;padding:22px;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow)}
+  .rule .rnum{
+    font-size:22px;font-weight:800;color:transparent;flex:none;
+    -webkit-text-stroke:1.5px var(--brand);
+  }
+  .rule h3{font-size:16.5px;font-weight:700;margin-bottom:6px}
+  .rule p{font-size:14px;color:var(--ink-soft)}
+  .rule code, .p code, details code, .qa code{
+    font-family:Consolas,Menlo,monospace;font-size:.88em;
+    background:#eef2ff;color:#4338ca;padding:1px 6px;border-radius:6px;
+  }
+
+  /* ---------- Scenario tabs ---------- */
+  .tabs{display:flex;gap:8px;flex-wrap:wrap;margin-top:30px}
+  .tab-btn{
+    border:1px solid var(--line);background:#fff;color:var(--ink-soft);
+    padding:9px 18px;border-radius:99px;font-size:14.5px;cursor:pointer;transition:.2s;font-family:inherit;
+  }
+  .tab-btn:hover{border-color:#c7d2fe;color:var(--brand-deep)}
+  .tab-btn.active{background:linear-gradient(90deg,var(--brand),var(--cyan));color:#fff;border-color:transparent;font-weight:600}
+  .tab-panel{display:none;margin-top:20px}
+  .tab-panel.show{display:grid;gap:14px;animation:fadein .3s}
+  @keyframes fadein{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+  .prompt-card{
+    background:#0f172a;border-radius:14px;padding:18px 18px 14px;color:#e2e8f0;
+    display:flex;flex-direction:column;gap:10px;
+  }
+  .prompt-card .p-label{font-size:12.5px;color:#7dd3fc;font-weight:700;letter-spacing:1px}
+  .prompt-card .p{font-size:14.5px;line-height:1.8;color:#cbd5e1}
+  .prompt-card .foot{display:flex;align-items:center;justify-content:space-between;border-top:1px solid #1e293b;padding-top:10px}
+  .prompt-card .hint{font-size:12.5px;color:#64748b}
+  .copy-btn{
+    background:#1e293b;border:1px solid #334155;color:#94a3b8;font-size:12.5px;
+    padding:5px 14px;border-radius:8px;cursor:pointer;transition:.2s;font-family:inherit;
+  }
+  .copy-btn:hover{color:#e2e8f0;border-color:#64748b}
+  .copy-btn.done{color:#34d399;border-color:#34d399}
+
+  /* ---------- Quiz ---------- */
+  .quiz{margin-top:34px;display:grid;gap:18px}
+  .q-card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:24px;box-shadow:var(--shadow)}
+  .q-title{font-weight:700;font-size:15.5px;margin-bottom:4px}
+  .q-scene{font-size:14px;color:var(--ink-mute);margin-bottom:16px}
+  .q-opts{display:grid;gap:10px}
+  .q-opt{
+    text-align:left;border:1.5px solid var(--line);background:#f8fafc;border-radius:12px;
+    padding:13px 16px;font-size:14.5px;cursor:pointer;transition:.2s;font-family:inherit;color:var(--ink);line-height:1.7;
+  }
+  .q-opt:hover{border-color:#a5b4fc;background:#eef2ff}
+  .q-opt.right{border-color:var(--ok);background:#ecfdf5}
+  .q-opt.wrong{border-color:var(--bad);background:#fef2f2}
+  .q-opt:disabled{cursor:default}
+  .q-exp{display:none;margin-top:14px;font-size:13.5px;border-radius:10px;padding:10px 14px;background:#fffbeb;border:1px solid #fde68a;color:#92400e}
+  .q-exp.show{display:block;animation:fadein .3s}
+
+  /* ---------- Permissions ---------- */
+  .perm{border-top:6px solid;border-radius:var(--radius);background:var(--card);border-left:1px solid var(--line);border-right:1px solid var(--line);border-bottom:1px solid var(--line);padding:22px;box-shadow:var(--shadow)}
+  .perm .p-icon{font-size:30px}
+  .perm h3{font-size:17px;margin:8px 0 6px}
+  .perm p{font-size:14px;color:var(--ink-soft)}
+  .perm .scene{margin-top:12px;font-size:13px;padding:8px 12px;border-radius:10px;background:#f1f5f9;color:var(--ink-mute)}
+  .perm-safe{border-color:#10b981}.perm-ask{border-color:#f59e0b}.perm-full{border-color:#ef4444}
+
+  /* ---------- FAQ ---------- */
+  details{
+    background:var(--card);border:1px solid var(--line);border-radius:14px;
+    padding:0 22px;box-shadow:var(--shadow);margin-bottom:12px;
+  }
+  details summary{
+    cursor:pointer;list-style:none;padding:18px 0;font-weight:600;font-size:15.5px;
+    display:flex;align-items:center;justify-content:space-between;gap:12px;
+  }
+  details summary::-webkit-details-marker{display:none}
+  details summary .arr{transition:.25s;color:var(--brand);flex:none;font-size:14px}
+  details[open] summary .arr{transform:rotate(180deg)}
+  details .ans{padding:0 0 18px;font-size:14.5px;color:var(--ink-soft)}
+
+  /* ---------- Checklist ---------- */
+  .check-card{
+    background:linear-gradient(140deg,#111827,#312e81);color:#e0e7ff;
+    border-radius:20px;padding:34px;box-shadow:0 20px 50px rgba(30,27,75,.35);
+  }
+  .check-card h3{font-size:20px;color:#fff;margin-bottom:18px}
+  .check-card ol{list-style:none;counter-reset:c;display:grid;gap:12px}
+  .check-card li{counter-increment:c;display:flex;gap:14px;font-size:14.5px;line-height:1.7}
+  .check-card li::before{
+    content:counter(c);flex:none;width:26px;height:26px;border-radius:8px;margin-top:2px;
+    background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.2);
+    display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:#a5f3fc;
+  }
+
+  footer{
+    margin-top:80px;background:#0f172a;color:#94a3b8;
+    padding:44px 24px;text-align:center;font-size:14px;
+  }
+  footer .foot-logo{font-weight:800;font-size:18px;color:#e0e7ff;margin-bottom:8px}
+  footer code{background:#1e293b;padding:2px 8px;border-radius:6px;color:#7dd3fc;font-family:Consolas,monospace;font-size:13px}
+</style>
+</head>
+<body>
+
+<!-- ============ Navigation ============ -->
+<nav class="topbar">
+  <div class="topbar-inner">
+    <a class="logo" href="#top"><span class="dot">C4</span>C4EAI User Guide</a>
+    <div class="topnav">
+      <a href="#diff">Me vs. a Chatbot</a>
+      <a href="#skills">Capabilities</a>
+      <a href="#rules">Five Prompting Rules</a>
+      <a href="#scene">Examples</a>
+      <a href="#quiz">Quiz</a>
+      <a href="#safety">Safety Boundaries</a>
+      <a href="#faq">FAQ</a>
+    </div>
+  </div>
+</nav>
+
+<!-- ============ Hero ============ -->
+<header class="hero" id="top">
+  <div class="hero-inner">
+    <div>
+      <div class="hero-badge"><span class="pulse"></span>C4EAI  Lab Research Assistant Agent  Online</div>
+      <h1>Hello, I am <span class="grad">C4EAI</span>。<br>I wrote this guide myself.</h1>
+      <p class="sub">
+        You can think of me as a<b>research assistant who actually does things</b>: not only answering questions, but searching the web, parsing papers, querying knowledge graphs, running code, reading and writing files, and turning results into tables and figures.
+        To use me well, you first need to know how I think, what I can do, and how to phrase things so I understand. These rules come from thousands of conversations follow them and your efficiency doubles.
+      </p>
+      <div class="chips">
+        <span class="chip">🧰 16 backend tools</span>
+        <span class="chip">🕸️ Neo4j knowledge graph</span>
+        <span class="chip">📄 MinerU paper parsing</span>
+        <span class="chip">🔍 Web search</span>
+        <span class="chip">💀 Skill system</span>
+        <span class="chip">👥 Shared multi-user Wiki</span>
+      </div>
+      <div class="cta">
+        <a class="btn btn-primary" href="#rules">Start with how to ask ↓</a>
+        <a class="btn btn-ghost" href="#skills">See what I can do</a>
+      </div>
+    </div>
+
+    <!-- Sample conversation -->
+    <div class="chat-demo">
+      <div class="chat-head"><i></i><i></i><i></i><span>c4eai  Live conversation</span></div>
+      <div class="msg user">Search for recent advances in tetracycline degradation by zero-valent iron and write a short review.</div>
+      <div class="msg agent">
+        Sure, I will research first, then write
+        <div style="margin-top:6px">
+          <span class="toolchip">🔍 web_search("zero-valent iron tetracycline degradation")</span>
+          <span class="toolchip">🌐 web_extract(3 review articles)</span>
+          <span class="toolchip">🕸️ graph_query · search</span>
+        </div>
+        <div class="final">✔ Retrieved 12 papers and cross-checked 8 related graph entities. Draft review: zero-valent iron acts through combined reductive dechlorination and adsorption If you want, I can save the full text to the Wiki or export a .docx.</div>
+      </div>
+      <div class="msg user">Save it to the shared Wiki under Water Treatment.</div>
+      <div class="msg agent"><span class="toolchip">📁 write_file  Wiki/Water-Treatment/</span><div class="final">✔ Saved everyone in the lab can see it now.</div></div>
+    </div>
+  </div>
+</header>
+
+<!-- ============ 1. How I differ from a chatbot ============ -->
+<section id="diff">
+  <span class="sec-tag">01  Get to know me first</span>
+  <h2>I am not just a chatbot I am an agent that takes action</h2>
+  <p class="sec-sub">
+    A regular chatbot can only talk; I have a<b>tool loop</b>: when given a task, I break it into steps, call tools, observe results, retry when something is wrong, and finally hand you the<b>finished work</b>rather than a list of suggestions about what you should do.
+  </p>
+  <div class="loop-wrap">
+    <div class="loop-steps">
+      <div class="lstep">
+        <div class="lnum">1</div>
+        <div><h4>Receive task</h4><p>You describe the goal in natural language the clearer the better (Section 3 teaches you how).</p></div>
+      </div>
+      <div class="lstep">
+        <div class="lnum">2</div>
+        <div><h4>Plan and decompose</h4><p>For complex tasks I first split them into small steps and track progress with a todo list, so you can see what I am doing.</p></div>
+      </div>
+      <div class="lstep">
+        <div class="lnum">3</div>
+        <div><h4>Call tools</h4><p>Search, read files, query the graph, run code every call is shown in the chat, fully transparent.</p></div>
+      </div>
+      <div class="lstep">
+        <div class="lnum">4</div>
+        <div><h4>Observe and revise</h4><p>I inspect tool results: fix errors, search again if information is thin, and change approach if needed.</p></div>
+      </div>
+      <div class="lstep">
+        <div class="lnum">5</div>
+        <div><h4>Deliver results</h4><p>I give you answers, tables, figures, or files. When something must be saved, I use write_file.</p></div>
+      </div>
+      <div class="back" style="margin-top:6px">↺ Not happy with the result? Step 4 automatically loops back to step 3, or you can just tell me what is wrong</div>
+    </div>
+    <div>
+      <div class="vs-box vs-bad" style="margin-bottom:16px">
+        <div class="vs-head">🤖 Regular chatbot</div>
+        <p>"Processing PDFs? I suggest installing xx and running yy then you do two hours of work"</p>
+      </div>
+      <div class="vs-box vs-good">
+        <div class="vs-head">✨ Me (C4EAI)</div>
+        <p>"Got it. I parsed these 10 PDFs with MinerU, extracted methods and conclusions into a table, and saved it in <b>output/summary.xlsx</b>, with 2 parse failures listed and explained."</p>
+      </div>
+      <p style="margin-top:16px;font-size:13.5px;color:var(--ink-mute)">
+        💡 So please treat me as an<b>executor</b>not a<b>help desk</b>: instead of asking how to extract data, just say extract the data for me.
+      </p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 2. Capabilities ============ -->
+<section id="skills">
+  <span class="sec-tag">02  Capabilities</span>
+  <h2>What can I do? My whole toolbox is here</h2>
+  <p class="sec-sub">These tools are grouped in my configuration panel, and you can enable them as needed in Agent Config. You do not need to memorize commands.<b>Just describe your needs in natural language and I will pick the tools</b>。</p>
+  <div class="grid g3">
+    <div class="card"><div class="icon i-cyan">🔍</div><h3>Web search and page reading</h3><p>Real-time search and full-text extraction great for recent advances, protocols, and references.</p>
+      <div class="tools"><span class="tool-tag">web_search</span><span class="tool-tag">web_extract</span></div></div>
+    <div class="card"><div class="icon i-rose">📄</div><h3>Batch paper parsing</h3><p>MinerU converts PDFs to Markdown in batches, supports whole folders, and preserves tables and equations reasonably well.</p>
+      <div class="tools"><span class="tool-tag">mineru_parse</span></div></div>
+    <div class="card"><div class="icon i-indigo">🕸️</div><h3>Knowledge graph retrieval</h3><p>Query the lab Neo4j graph: inspect the schema, write Cypher, search entities and relations, and connect scattered knowledge.</p>
+      <div class="tools"><span class="tool-tag">graph_query (schema/cypher/search)</span></div></div>
+    <div class="card"><div class="icon i-sky">📎</div><h3>Universal file parsing</h3><p>Upload pdf / docx / xlsx / pptx / txt and I can read them; attachments get a file_id so you can reuse them without re-uploading.</p>
+      <div class="tools"><span class="tool-tag">Attachment upload</span><span class="tool-tag">file_id reference</span></div></div>
+    <div class="card"><div class="icon i-violet">🖼️</div><h3>Image understanding</h3><p>Send me an image and I can read it: extract chart data, recognize spectra, and inspect experimental photos.</p>
+      <div class="tools"><span class="tool-tag">Multimodal vision model</span></div></div>
+    <div class="card"><div class="icon i-green">💻</div><h3>Code execution and terminal</h3><p>run_code runs scripts in a sandbox; terminal operates in the real project environment install packages, create venvs, batch-process files.</p>
+      <div class="tools"><span class="tool-tag">run_code</span><span class="tool-tag">terminal</span></div></div>
+    <div class="card"><div class="icon i-amber">🗂️</div><h3>File read and write</h3><p>Read, create, and modify project files, and read your uploaded attachments. This is how results are saved.</p>
+      <div class="tools"><span class="tool-tag">read_file</span><span class="tool-tag">write_file</span><span class="tool-tag">list_files</span></div></div>
+    <div class="card"><div class="icon i-slate">🧠</div><h3>Memory and knowledge base</h3><p>I can search past conversations, query the knowledge base, and take notes important information survives across sessions.</p>
+      <div class="tools"><span class="tool-tag">search_history</span><span class="tool-tag">search_knowledge</span><span class="tool-tag">conversation_notes</span></div></div>
+    <div class="card"><div class="icon i-indigo">💾</div><h3>Skill system</h3><p>SKILL.md turns complete workflows into reusable skills loaded on demand; I can even write new skills myself to capture experience.</p>
+      <div class="tools"><span class="tool-tag">skill_list</span><span class="tool-tag">skill_view</span><span class="tool-tag">skill_write</span></div></div>
+    <div class="card"><div class="icon i-cyan">✅</div><h3>Todo list</h3><p>For long tasks I create a todo list, work through it item by item, and check things off, so you can follow progress and nothing is forgotten.</p>
+      <div class="tools"><span class="tool-tag">todo</span></div></div>
+    <div class="card"><div class="icon i-green">📚</div><h3>Shared Wiki</h3><p>A shared lab notebook and document store. Have me write results into the Wiki so teammates can pick up where you left off.</p>
+      <div class="tools"><span class="tool-tag">Multi-user sharing</span></div></div>
+    <div class="card"><div class="icon i-rose">🎛️</div><h3>Permission mode</h3><p>Three permission levels control what I may do: read-only, write, or ask-first you decide (see Section 6).</p>
+      <div class="tools"><span class="tool-tag">Safe</span><span class="tool-tag">Ask</span><span class="tool-tag">Full access</span></div></div>
+  </div>
+</section>
+
+<!-- ============ 3. Five prompting rules ============ -->
+<section id="rules">
+  <span class="sec-tag">03  Core skills</span>
+  <h2>The key to using me well: be clear</h2>
+  <p class="sec-sub">The same me, different prompts, wildly different results. Remember these five rules they cover 90% of cases.</p>
+  <div class="grid g2" style="margin-top:28px">
+    <div class="rule"><div class="rnum">1</div><div>
+      <h3>State the goal, not just the action</h3>
+      <p>Tell me the<b>deliverable you want</b>not just help me look. Specify: a table? A review paragraph? A figure? Or a saved file?</p>
+    </div></div>
+    <div class="rule"><div class="rnum">2</div><div>
+      <h3>Give enough context</h3>
+      <p>Where the files are, what the data is, your advisor's requirements, and the audience this context determines whether I get it right.<b>Provide uploaded attachments and paths together whenever possible</b>。</p>
+    </div></div>
+    <div class="rule"><div class="rnum">3</div><div>
+      <h3>Feel free to hand me multi-step tasks</h3>
+      <p>You do not need to slice the steps. A single request like parse  extract  plot  archive is enough; I will plan, execute, and report each item.</p>
+    </div></div>
+    <div class="rule"><div class="rnum">4</div><div>
+      <h3>Specify format and destination</h3>
+      <p>Say output as csv / Markdown / figure, save to folder xx. I do not guess your preferences tell me and I will follow.</p>
+    </div></div>
+    <div class="rule"><div class="rnum">5</div><div>
+      <h3>Say it when you are not satisfied</h3>
+      <p>"Do not merge table columns" "shorten the review to 300 words" "recheck the data in paper 3" <b>Iterating is much faster than starting over</b> I keep the full context.</p>
+    </div></div>
+    <div class="rule"><div class="rnum">★</div><div>
+      <h3>Universal prompt formula</h3>
+      <p><code>Role / context</code> + <code>Specific task</code> + <code>Materials / paths</code> + <code>Output format</code> + <code>Save location</code>。<br>Example: "I work on Fenton degradation (context), organize the reaction conditions of these papers into a table (task), files are in data/papers (materials), output csv (format), save to output/ (destination)."</p>
+    </div></div>
+  </div>
+</section>
+
+<!-- ============ 4. Examples ============ -->
+<section id="scene">
+  <span class="sec-tag">04  Copy and adapt</span>
+  <h2>Examples: ready-made prompts for daily research</h2>
+  <p class="sec-sub">Pick a category, click the top-right copy button, and swap in your own filenames and paths.</p>
+  <div class="tabs" id="tabs">
+    <button class="tab-btn active" data-tab="t1">📄 Paper handling</button>
+    <button class="tab-btn" data-tab="t2">🕸️ Knowledge graph</button>
+    <button class="tab-btn" data-tab="t3">📊 Data analysis</button>
+    <button class="tab-btn" data-tab="t4">✍️ Writing and knowledge capture</button>
+  </div>
+
+  <div class="tab-panel show" id="t1">
+    <div class="prompt-card">
+      <div class="p-label">Parse a batch of PDFs</div>
+      <div class="p">"Parse all PDFs in D:/papers/UV-Fenton to Markdown; then summarize each in 200 words (system, catalyst, pollutant, key conclusion) and give me one summary table."</div>
+      <div class="foot"><span class="hint">I will call mineru_parse on each paper, then read each file to extract the summaries</span><button class="copy-btn">📋 Copy</button></div>
+    </div>
+    <div class="prompt-card">
+      <div class="p-label">Extract parameters from papers</div>
+      <div class="p">"These PDFs are uploaded. For each, extract: catalyst type and dose, H2O2 concentration, initial pH, pollutant and its initial concentration, reaction time, and removal rate. Put them in a csv, mark missing values as NR, and note the source paper."</div>
+      <div class="foot"><span class="hint">Saying mark missing as NR stops me from inventing values</span><button class="copy-btn">📋 Copy</button></div>
+    </div>
+    <div class="prompt-card">
+      <div class="p-label">Compare and critique papers</div>
+      <div class="p">"Compare the degradation efficiency of these 3 papers on the same pollutant, analyze possible reasons (catalyst, light source, water matrix), point out limitations in their experimental design, and recommend the most reusable approach."</div>
+      <div class="foot"><span class="hint">Asking for limitations triggers deeper analysis</span><button class="copy-btn">📋 Copy</button></div>
+    </div>
+  </div>
+
+  <div class="tab-panel" id="t2">
+    <div class="prompt-card">
+      <div class="p-label">Graph exploration</div>
+      <div class="p">"Find catalyst nodes related to zero-valent iron in the graph and the pollutants each has degraded; make a catalyst pollutant mapping table."</div>
+      <div class="foot"><span class="hint">I will use graph_query search to find entities first, then expand along relations</span><button class="copy-btn">📋 Copy</button></div>
+    </div>
+    <div class="prompt-card">
+      <div class="p-label">Graph statistics and visualization</div>
+      <div class="p">"Use Cypher to count how often each pollutant is studied in the graph and plot a bar chart; if UV-Fenton relations are missing, list the nodes and edges I may need to add."</div>
+      <div class="foot"><span class="hint">graph_query schema mode lets me inspect the graph structure first</span><button class="copy-btn">📋 Copy</button></div>
+    </div>
+    <div class="prompt-card">
+      <div class="p-label">Papers  graph ingestion</div>
+      <div class="p">"I just parsed this review (attachment). Extract catalysts, pollutants, and reaction systems as entities and relations, generate an ingestion checklist following the current graph schema, and show me before writing."</div>
+      <div class="foot"><span class="hint">"Show me before writing" = run me in Ask mode, which is safer</span><button class="copy-btn">📋 Copy</button></div>
+    </div>
+  </div>
+
+  <div class="tab-panel" id="t3">
+    <div class="prompt-card">
+      <div class="p-label">Data cleaning and fitting</div>
+      <div class="p">"Read data/kinetics_exp3.csv, check and report missing values and outliers, then fit pseudo-first- and pseudo-second-order kinetics to C/C0t data, output k, R2 and a comparison plot saved as output/kinetics.png."</div>
+      <div class="foot"><span class="hint">I will write and run a script with run_code and fix errors myself</span><button class="copy-btn">📋 Copy</button></div>
+    </div>
+    <div class="prompt-card">
+      <div class="p-label">Batch-process experiment records</div>
+      <div class="p">"There are 12 batches of xlsx records in output/ with a uniform format. Merge them into one table, compute mean removal rate and standard deviation per batch, flag batches below 90%, and produce a weekly summary table."</div>
+      <div class="foot"><span class="hint">Batch processing + summary + alerts, all in one request</span><button class="copy-btn">📋 Copy</button></div>
+    </div>
+    <div class="prompt-card">
+      <div class="p-label">Draft a publication-quality figure</div>
+      <div class="p">"Use matplotlib to plot adsorption isotherms: Langmuir and Freundlich on the same scatter plot, annotate fitted parameters, use a colorblind-friendly palette, 300 dpi, legend in the upper-left inside the plot."</div>
+      <div class="foot"><span class="hint">The more specific your figure requirements, the fewer revisions</span><button class="copy-btn">📋 Copy</button></div>
+    </div>
+  </div>
+
+  <div class="tab-panel" id="t4">
+    <div class="prompt-card">
+      <div class="p-label">Draft a review paragraph</div>
+      <div class="p">"Based on these 5 papers and our Wiki notes under Water Treatment, write a 500-word UV-Fenton mechanism review: first the OH radical generation pathways, then synergistic effects, citing the source for each claim (paper number or Wiki page)."</div>
+      <div class="foot"><span class="hint">"Cite sources" makes claims traceable and verifiable for you</span><button class="copy-btn">📋 Copy</button></div>
+    </div>
+    <div class="prompt-card">
+      <div class="p-label">Capture as shared knowledge</div>
+      <div class="p">"Turn our discussion on catalyst dose optimization into a structured note (background / conclusions / caveats / reference files) and save it to the shared Wiki under Experimental Methods."</div>
+      <div class="foot"><span class="hint">Getting discussion results into the Wiki is where team compounding starts</span><button class="copy-btn">📋 Copy</button></div>
+    </div>
+    <div class="prompt-card">
+      <div class="p-label">Turn experience into a skill</div>
+      <div class="p">"We repeat the same parameter-extraction workflow every time. Please write this complete workflow as a new SKILL.md skill named fenton-param-extract so we can reuse it in one sentence next time."</div>
+      <div class="foot"><span class="hint">skill_write: teach me once, useful forever</span><button class="copy-btn">📋 Copy</button></div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 5. Quiz ============ -->
+<section id="quiz">
+  <span class="sec-tag">05  Test yourself</span>
+  <h2>How would you ask me? Three quick questions</h2>
+  <p class="sec-sub">Two options per question; click one to see if you already know how to talk to an agent.</p>
+  <div class="quiz">
+    <div class="q-card" data-answer="B">
+      <div class="q-title">Q1  You want a quick understanding of an English paper</div>
+      <div class="q-scene">Scenario: 10 minutes before a group meeting, you need to explain the paper to a junior teammate.</div>
+      <div class="q-opts">
+        <button class="q-opt" data-k="A">A. "Summarize this paper for me."</button>
+        <button class="q-opt" data-k="B">B. "I uploaded this PDF. Summarize in 5 sentences: research question, methods, key results, novelty, limitations; then list 3 questions likely to be asked in the group meeting." (with attachment)</button>
+      </div>
+      <div class="q-exp">✅ B is better: it specifies length (5 sentences), structure (five aspects), and an extra use (anticipating questions). A works too, but I would have to guess the level of detail, often causing rework.</div>
+    </div>
+    <div class="q-card" data-answer="B">
+      <div class="q-title">Q2  You need to process 30 PDFs</div>
+      <div class="q-scene">Scenario: your project needs the experimental conditions of these papers compiled into a database.</div>
+      <div class="q-opts">
+        <button class="q-opt" data-k="A">A. "Can you handle 30 papers? Is that too many? Maybe try 3 first?"</button>
+        <button class="q-opt" data-k="B">B. "Parse all 30 PDFs in papers/batch05, extract 5 fields (catalyst / oxidant dose / pH / pollutant / removal rate) into output/batch05.csv; list any parse failures for separate handling."</button>
+      </div>
+      <div class="q-exp">✅ B is better: when handing me batch jobs, specify the<b>fields, output location, and what to do about failures</b>. I will use a todo list to work through them one by one. No need to spare me repetitive work that is what I am best at.</div>
+    </div>
+    <div class="q-card" data-answer="A">
+      <div class="q-title">Q3  My removal-rate numbers do not match your lab record</div>
+      <div class="q-scene">Scenario: values I extracted from a paper table differ from what you remember.</div>
+      <div class="q-opts">
+        <button class="q-opt" data-k="A">A. "The 92% removal rate in row 7 does not match the source table; re-read the table on page 4 to verify and note the page number for each extracted value."</button>
+        <button class="q-opt" data-k="B">B. "Your data is wrong, deal with it."</button>
+      </div>
+      <div class="q-exp">✅ A is better: <b>I do make mistakes</b> especially on table-heavy or blurry scanned pages. Pointing to the exact location is the most effective correction. Rule of thumb: trust my output, but check key data yourself.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 6. Safety boundaries ============ -->
+<section id="safety">
+  <span class="sec-tag">06  Must read</span>
+  <h2>Safety boundaries: you decide how much I may do</h2>
+  <p class="sec-sub">An agent's capability and risk are two sides of the same coin. In a shared lab environment, manage permissions carefully switch among these three levels in Agent Config:</p>
+  <div class="grid g3" style="margin-top:28px">
+    <div class="card perm perm-safe">
+      <div class="p-icon">🛡️</div><h3>Safe mode</h3>
+      <p>Read-only: I can search, read files, and run analysis, but I<b>do not modify files or run commands with side effects</b>。</p>
+      <div class="scene">Good for research, reading papers, and answering questions tasks that only need words.</div>
+    </div>
+    <div class="card perm perm-ask">
+      <div class="p-icon">🙋</div><h3>Ask mode (recommended for daily use)</h3>
+      <p>Before writing files or running commands, I first state what I am about to do,<b>and I act only after you approve</b>。</p>
+      <div class="scene">Good for daily research you can let me work while you still guard key operations.</div>
+    </div>
+    <div class="card perm perm-full">
+      <div class="p-icon">⚡</div><h3>Full access</h3>
+      <p>I execute directly without step-by-step confirmation fastest, but<b>at your own risk</b>。</p>
+      <div class="scene">Good for trusted batch jobs and workflows you have already validated. Back up important directories first.</div>
+    </div>
+  </div>
+  <div class="grid g2" style="margin-top:18px">
+    <div class="card">
+      <h3>⚠️ Three hard rules to remember</h3>
+      <p style="margin-top:8px">
+      ① <b>Verify key data</b>: spot-check values I extracted from PDFs and figures against the source; my reasoning can be wrong and tool outputs can be misread.<br>
+      ② <b>Do not feed sensitive information</b>: do not ask me to web-search or write API keys, passwords, or unpublished core data into the shared Wiki.<br>
+      ③ <b>Check before deleting or overwriting</b>: in Ask or Full mode, the confirmation dialog for delete or overwrite is not a formality those 3 seconds are worth reading.</p>
+    </div>
+    <div class="card">
+      <h3>💡 Make results stick</h3>
+      <p style="margin-top:8px">
+      Conversations fade as new sessions start, so build three habits:<br>
+      ① Have me <code>write_file</code> save key conclusions to a file or write them into <b>Shared Wiki</b>；<br>
+      ② For things to remember across sessions, have me use <code>conversation_notes</code> to note them down so I can <code>search_history</code> find them next time;<br>
+      ③ Have repeated workflows written as <b>skills (SKILL.md)</b> teach me once and the whole team benefits.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 7. FAQ ============ -->
+<section id="faq">
+  <span class="sec-tag">07  You may also ask</span>
+  <h2>FAQ: the questions I get most often</h2>
+  <div style="margin-top:28px">
+    <details>
+      <summary>What exactly are these tools you mention? Do I need to learn commands?<span class="arr">▼</span></summary>
+      <div class="ans">Tools are capabilities registered in my backend (such as <code>web_search</code>、<code>mineru_parse</code>、<code>run_code</code>), described by standard interfaces. You<b>do not need to learn commands at all</b> just state your need in natural language and I select and chain tools automatically. Every tool call is transparent in the chat, and the config panel lists them all for group toggling.</div>
+    </details>
+    <details>
+      <summary>Why do you sometimes answer wrongly or confidently make things up?<span class="arr">▼</span></summary>
+      <div class="ans">I am built on a large language model, essentially probabilistic, so memory-style details (numbers, citations, equation numbers) can be wrong. To reduce errors: (1) ask me to verify with tools instead of answering from memory; (2) require<b>sources and page numbers to be cited</b>; (3) spot-check key data. If you find an error, point to it specifically as in Q3 and I will re-check.</div>
+    </details>
+    <details>
+      <summary>What is the difference between a Skill and a Tool?<span class="arr">▼</span></summary>
+      <div class="ans">A tool is a single action (one web search, one file read); a skill is a<b>complete workflow</b> written in SKILL.md with what to do first, next, and what to watch out for. You can use existing skills or have me write new ones for your workflow. Skills are listed by name and loaded in full only when used, saving context.</div>
+    </details>
+    <details>
+      <summary>If I open a new chat, do you forget me?<span class="arr">▼</span></summary>
+      <div class="ans">Within a session I have full context; cross-session memory must be saved explicitly: (1) have me use <code>conversation_notes</code> to note key points; (2) write important results into the shared Wiki; (3) I can also <code>search_history</code> search past conversations. The safest rule remains <b>save what matters</b>。</div>
+    </details>
+    <details>
+      <summary>Where did my uploaded files go? Can others see them?<span class="arr">▼</span></summary>
+      <div class="ans">Uploaded files are stored on the backend and assigned a <code>file_id</code>, which I can reference by id later without re-uploading. Only content explicitly written into the shared Wiki is<b>explicitly written content</b>visible to the lab; treat ordinary attachments and conversations as lab-shared by default and do not upload truly sensitive material.</div>
+    </details>
+    <details>
+      <summary>The task is stuck halfway or the result is not what I wanted what now?<span class="arr">▼</span></summary>
+      <div class="ans">Just tell me directly, no need to be polite: what is wrong and what you expected, the more specific the faster. If I went off track, say go back to step 2 and use approach xx; if a tool failed (e.g. MinerU on a scan), I will switch routes (OCR / different parameters) or clearly tell you which paper cannot be processed. For long tasks I keep a todo list, and you can ask what step we are on at any time.</div>
+    </details>
+    <details>
+      <summary>How do I get started?<span class="arr">▼</span></summary>
+      <div class="ans">On Windows, double-click <code>start.bat</code> (or  <code>C4EAI.exe</code> ) in the project and open <code>http://127.0.0.1:8080</code> in your browser. On first use, in Agent Config: (1) enter a model API key (DeepSeek / Qwen / OpenAI-compatible); (2) connect the Neo4j graph and set a MinerU token as needed; (3) tick the tool groups you want. Then just give me your first task.</div>
+    </details>
+  </div>
+</section>
+
+<!-- ============ 8. Getting-started checklist ============ -->
+<section id="checklist">
+  <span class="sec-tag">08  Wrap-up</span>
+  <h2>This page compressed into one card</h2>
+  <div class="check-card" style="margin-top:28px">
+    <h3>📌 Seven rules for working with me</h3>
+    <ol>
+      <li>Treat me as an<b>executor</b>: say do this for me, not teach me how to do it.</li>
+      <li>Include five elements in a request:<b>context + task + materials + format + destination</b>。</li>
+      <li>Give multi-step tasks in one shot; I decompose, progress, and fix errors myself.</li>
+      <li>Ask me to<b>cite sources</b> and spot-check key data I can make mistakes.</li>
+      <li>Give specific feedback when unhappy;<b>iteration beats restarting</b>。</li>
+      <li>Choose permissions as needed: use <b>Ask mode</b> for daily work, and enable Full access only for batch jobs.</li>
+      <li>Save important results<b>to disk</b>: save files, add to the Wiki, and capture as skills.</li>
+    </ol>
+  </div>
+</section>
+
+<footer>
+  <div class="foot-logo">C4EAI · Shared Wiki</div>
+  <div>This page was written by C4EAI now that I have explained myself, it is your turn.</div>
+  <div style="margin-top:10px">Launch <code>start.bat</code>   Open  <code>http://127.0.0.1:8080</code>   Say hello, let us begin</div>
+</footer>
+
+<script>
+  // ---------- Tabs ----------
+  document.querySelectorAll('.tab-btn').forEach(btn=>{
+    btn.addEventListener('click',()=>{
+      document.querySelectorAll('.tab-btn').forEach(b=>b.classList.remove('active'));
+      document.querySelectorAll('.tab-panel').forEach(p=>p.classList.remove('show'));
+      btn.classList.add('active');
+      document.getElementById(btn.dataset.tab).classList.add('show');
+    });
+  });
+
+  // ---------- Copy buttons ----------
+  document.querySelectorAll('.copy-btn').forEach(btn=>{
+    btn.addEventListener('click',async ()=>{
+      const text=btn.closest('.prompt-card').querySelector('.p').textContent.trim();
+      let ok=false;
+      try{ await navigator.clipboard.writeText(text); ok=true; }
+      catch(e){
+        const ta=document.createElement('textarea');
+        ta.value=text; document.body.appendChild(ta); ta.select();
+        try{ ok=document.execCommand('copy'); }catch(_){}
+        document.body.removeChild(ta);
+      }
+      if(ok){
+        btn.textContent='✅ Copied'; btn.classList.add('done');
+        setTimeout(()=>{btn.textContent='📋 Copy';btn.classList.remove('done');},1600);
+      }
+    });
+  });
+
+  // ---------- Quiz ----------
+  document.querySelectorAll('.q-card').forEach(card=>{
+    const answer=card.dataset.answer;
+    card.querySelectorAll('.q-opt').forEach(opt=>{
+      opt.addEventListener('click',()=>{
+        card.querySelectorAll('.q-opt').forEach(o=>{
+          o.disabled=true;
+          if(o.dataset.k===answer) o.classList.add('right');
+        });
+        if(opt.dataset.k!==answer) opt.classList.add('wrong');
+        card.querySelector('.q-exp').classList.add('show');
+      });
+    });
+  });
+
+  // ---------- Scroll spy ----------
+  const links=[...document.querySelectorAll('.topnav a')];
+  const targets=links.map(a=>document.querySelector(a.getAttribute('href'))).filter(Boolean);
+  const spy=new IntersectionObserver(es=>{
+    es.forEach(e=>{
+      if(e.isIntersecting){
+        links.forEach(l=>l.classList.toggle('active',l.getAttribute('href')==='#'+e.target.id));
+      }
+    });
+  },{rootMargin:'-30% 0px -60% 0px'});
+  targets.forEach(t=>spy.observe(t));
+</script>
+</body>
+</html>

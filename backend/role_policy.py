@@ -37,7 +37,7 @@ QWEN_LIMITED = 5_000_000        # L0-L3：限制
 # 游客可用工具（受限）
 GUEST_TOOLS = {"conversation_notes", "search_history", "web_search", "web_extract"}
 # 执行类工具：仅主管理员
-EXEC_TOOLS = {"run_code", "terminal", "skill_write"}
+EXEC_TOOLS = {"run_code", "terminal", "skill_write", "subagent_profile_write"}
 # 数据库相关工具（需 L1+ 才能用云端数据库）
 DB_TOOLS = {"shared_search", "shared_upload"}
 
