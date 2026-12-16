@@ -1,4 +1,4 @@
-# ── Python ──
+﻿# ── Python ──
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -99,3 +99,6 @@ frp/
 _private/
 tunnel.py
 run_translate.py
+
+# 连接凭据：真实值不入库，只提交示例模板（2026-12-17）
+skills/fenton-multiagent-mining/scripts/neo4j.env

@@ -1,3 +1,5 @@
+﻿> **Usage notice:** Personal local application. No account or login is required for local use. No security sandbox — code-execution tools run on the host machine. The developer collects no personal information. See [USAGE_NOTICE.md](USAGE_NOTICE.md) before shared or network deployment.
+
 # C4EAI · Shared Wiki — a research assistant agent for a lab group
 
 A multi-user, multi-tool agent for **research assistance and a shared knowledge base**. It combines a static single-page frontend with a FastAPI backend and ships with a shared wiki (notes/documents), knowledge-graph (Neo4j) retrieval, batch literature parsing (MinerU), web search, file handling, code execution and a skill system.
