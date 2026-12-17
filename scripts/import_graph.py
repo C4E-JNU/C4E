@@ -57,8 +57,11 @@ NAME_FIELDS: dict[str, tuple[str, ...]] = {
     "SynthesisFlow": ("value",), "TreatmentFlow": ("value",),
 }
 
-# Props mirrored into the FTS 'stash' column. Must stay in sync with
-# backend/tools/local_graph.py SEARCH_PROPS (search behavior is defined there).
+# Props mirrored into the FTS 'stash' column at build time. This is the single
+# source of truth for which properties are full-text searchable: the query tool
+# (backend/tools/local_graph.py) searches this index via MATCH and does not keep
+# its own copy of the list. Adding a field here and rebuilding the bundle is all
+# that is needed to make it searchable.
 SEARCH_PROPS: dict[str, tuple[str, ...]] = {
     "Paper": ("authors", "doi", "journal", "title"),
     "Catalyst": ("catalyst_name", "form", "phase", "support", "precursor"),
@@ -261,6 +264,25 @@ def restore_bundle(out: Path) -> dict[str, Any]:
     return {"out": str(out), "size_mb": round(out.stat().st_size / 1048576, 1)}
 
 
+def package_bundle(db_path: Path, out: Path | None = None) -> dict[str, Any]:
+    """Compress a built database into the shipped bundle with a clean gzip header.
+
+    Uses gzip.GzipFile(filename=...) so the embedded name is the final bundle
+    name, not a leftover '*.new' temp name, and mtime=0 for reproducible output.
+    """
+    dest = out or BUNDLED_DB_GZ
+    if not db_path.is_file():
+        raise SystemExit(f"Database to bundle not found: {db_path}")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".gz.new")
+    with db_path.open("rb") as src, tmp.open("wb") as raw:
+        with gzip.GzipFile(filename=dest.name, mode="wb", fileobj=raw,
+                           compresslevel=9, mtime=0) as gz:
+            shutil.copyfileobj(src, gz, length=1024 * 1024)
+    os.replace(tmp, dest)
+    return {"out": str(dest), "size_mb": round(dest.stat().st_size / 1048576, 2)}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Import the TruthCross graph into SQLite")
     ap.add_argument("--src", default=os.environ.get("TRUTHCROSS_GRAPH", DEFAULT_SRC))
@@ -268,6 +290,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check", action="store_true", help="count only; do not write the database")
     ap.add_argument("--from-bundle", action="store_true",
                     help="restore the database from backend/bundled/truthcross.sqlite.gz")
+    ap.add_argument("--bundle", action="store_true",
+                    help="after building/using --out, package it into backend/bundled/truthcross.sqlite.gz")
     args = ap.parse_args(argv)
     out = Path(args.out)
     if args.from_bundle:
@@ -284,6 +308,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     print(f"Wrote {r['out']}")
     print(f"Nodes {r['nodes']}  Edges {r['edges']}  Size {r['size_mb']} MB  Time {r['seconds']}s")
+    if args.bundle:
+        b = package_bundle(out)
+        print(f"Bundled to {b['out']} ({b['size_mb']} MB)")
     return 0
 
 

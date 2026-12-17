@@ -354,6 +354,29 @@ _LANG_DIRECTIVE = (
 )
 
 
+def _graph_capability_line(enabled_tools: list[str] | None) -> str:
+    """Describe ONLY the graph tools actually enabled for this session.
+
+    graph_query can be dropped at runtime when Neo4j is unreachable; describing
+    it anyway makes the model call a tool it does not have. Keep this branch
+    in sync with the tool names registered in agent/tools.py.
+    """
+    enabled = set(enabled_tools or [])
+    has_remote = "graph_query" in enabled
+    has_local = "graph_local" in enabled
+    if has_remote and has_local:
+        return ("① 图谱查询：graph_query（schema / cypher / search，远端 Neo4j）+ "
+                "graph_local（schema / search / node / neighbors / sql，离线内置图谱，无需联网）—— "
+                "查催化剂、污染物、实验条件、矛盾记录；graph_query 连不上时改用 graph_local，不要谎称查不了；")
+    if has_local:
+        return ("① 图谱查询：graph_local（schema / search / node / neighbors / sql，离线内置图谱，无需联网）—— "
+                "查催化剂、污染物、实验条件、矛盾记录；本会话未启用远端 graph_query，全部用 graph_local；")
+    if has_remote:
+        return ("① 图谱查询：graph_query（schema / cypher / search，远端 Neo4j）—— "
+                "查催化剂、污染物、实验条件、矛盾记录；")
+    return "① 图谱查询：本会话未启用图谱工具 —— 涉及图谱的问题如实说明查不了，不要谎称已查询；"
+
+
 async def _build_system_prompt(enabled_tools: list[str], loaded_skills: list[str]) -> str:
     """Hermes 式系统提示词：不列出工具清单（工具能力靠 OpenAI tools schema），技能只简列 name+desc。
 
@@ -369,11 +392,7 @@ async def _build_system_prompt(enabled_tools: list[str], loaded_skills: list[str
         "③ 矛盾判定口径：轴二 Q1–Q4（互证发现项·成绩单）与轴一 A–E（真矛盾严重程度，E=其他·无法归类）分家，唯一口径来源 = 技能内 `references/矛盾分类规范.md`；",
         "④ 图谱查询与入库：Neo4j 协作知识图谱（GraphRAG 语义检索 + Cypher），查已有催化剂 / 污染物 / 实验 / 矛盾，并把挖掘结果导出入库。",
         "核心能力（按本次已启用工具裁剪）：",
-        ("① 图谱查询：graph_query（schema / cypher / search，远端 Neo4j）+ graph_local（schema / search / node / neighbors / sql，离线内置图谱，无需联网）—— 查催化剂、污染物、实验条件、矛盾记录；graph_query 连不上时改用 graph_local，不要谎称查不了；"
-         if "graph_local" in (enabled_tools or []) else
-         ("① 图谱查询：graph_query（schema / cypher / search）—— 查催化剂、污染物、实验条件、矛盾记录；"
-          if "graph_query" in (enabled_tools or []) else
-          "① 图谱查询：本会话未启用图谱工具 —— 涉及图谱的问题如实说明查不了，不要谎称已查询；"))
+        (_graph_capability_line(enabled_tools)),
         + ("② Fenton 数据挖掘全流程：技能 fenton-multiagent-mining + 专有子智能体（screener / workorder / image / verifier / arbiter / node / schema / auditor）；"
            "③ 单篇矛盾审计：技能 literature-contradiction（Q1–Q4 互证 + A–E 严重度）；"
            "④ PDF 解析归档：技能 mineru-agent-parse + 技能包 step0 / step0c 脚本（按 bbox 裁图、全文清洗）；"

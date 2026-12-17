@@ -35,12 +35,16 @@ python scripts/import_graph.py --check
 # rebuild the database from the source export
 python scripts/import_graph.py --src <graph_export dir>
 
+# rebuild AND refresh the shipped bundle in one step (recommended)
+python scripts/import_graph.py --src <graph_export dir> --bundle
+
 # restore/decompress the shipped bundle instead
 python scripts/import_graph.py --from-bundle
-
-# refresh this file after rebuilding the database
-gzip -c workspace/graph/truthcross.sqlite > backend/bundled/truthcross.sqlite.gz
 ```
+
+`--bundle` writes a clean, reproducible gzip header (no leftover temp filename,
+`mtime=0`). Do not compress the file by hand — use the flag so the embedded
+name and header stay correct.
 
 The runtime database under `workspace/` is gitignored; only the compressed file
 in this directory is versioned and included in the portable package.
