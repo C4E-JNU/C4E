@@ -59,6 +59,33 @@ class TestBundledGraph(unittest.TestCase):
         # Paper title search should also work (name vs key).
         self.assertIn("matched", local_graph.search_nodes("Khovanets", limit=5))
 
+    def test_03b_fts_property_search(self):
+        # Author / journal / quote live only in props -> require FTS-backed search.
+        self.assertIn("[Paper]", local_graph.search_nodes("Makido", limit=5))
+        self.assertIn("[Paper]", local_graph.search_nodes("Applied Catalysis", limit=5))
+        self.assertIn("[Contradiction]", local_graph.search_nodes("conclusion contradicted", limit=5))
+        # CJK substring search.
+        self.assertIn("matched", local_graph.search_nodes("四环素", limit=5))
+
+    def test_03c_search_short_query_fallback(self):
+        # <3 chars cannot use trigram tokenizer; must fall back to LIKE, not error.
+        self.assertIn("matched", local_graph.search_nodes("pH", limit=3))
+        self.assertNotIn("No nodes", local_graph.search_nodes("pH", limit=3))
+
+    def test_05b_sql_literal_not_false_positive(self):
+        # A string literal containing a write-keyword must not be rejected.
+        out = local_graph.read_query("SELECT name FROM nodes WHERE name LIKE '%create%' LIMIT 1", 1)
+        self.assertNotIn("Write-operation", out)
+        # Real write via a WITH ... INSERT is still blocked by the ro connection.
+        out2 = local_graph.read_query(
+            "WITH x AS (SELECT 1) INSERT INTO nodes(label,key,name,props) VALUES('X','x','x','{}')", 1)
+        self.assertIn("readonly", out2)
+
+    def test_05c_stats_cached(self):
+        first = local_graph.stats()
+        second = local_graph.stats()
+        self.assertIs(first, second)  # identical object => cache hit, no full-table scan
+
     def test_04_node_detail_and_neighbors(self):
         hit = local_graph.search_nodes("Fe3O4", label="Catalyst", limit=1)
         self.assertIn("`", hit)

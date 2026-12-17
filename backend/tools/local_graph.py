@@ -47,12 +47,16 @@ MAX_TEXT = 6000
 NODE_BUDGET = 4600
 
 _SQL_OK = re.compile(r"^\s*(select|with)\b", re.IGNORECASE)
-_SQL_BAD = re.compile(
-    r"\b(insert|update|delete|drop|alter|create|attach|detach|pragma|vacuum|reindex|replace|truncate)\b",
-    re.IGNORECASE,
-)
+# Note: write-op rejection is intentionally NOT a full-text regex scan. A scan would
+# falsely reject legitimate SELECTs whose string literals/identifiers contain words
+# like 'create' or 'update' (e.g. WHERE name LIKE '%create%'). Safety comes from the
+# read-only connection (mode=ro) plus the leading-statement whitelist and single-
+# statement check in read_query(). A WITH ... INSERT is still a write and is rejected
+# by SQLite itself on the ro connection.
 
 _init_lock = threading.Lock()
+_stats_cache: dict[str, Any] = {}
+_stats_lock = threading.Lock()
 
 
 def db_path() -> Path:
@@ -117,13 +121,23 @@ def _trim(text: str) -> str:
 # ---------------- query primitives ----------------
 
 def stats() -> dict[str, Any]:
-    with _connect() as conn:
-        meta = {r["k"]: r["v"] for r in conn.execute("SELECT k, v FROM meta")}
-        labels = {r["label"]: r["c"] for r in conn.execute(
-            "SELECT label, COUNT(*) c FROM nodes GROUP BY label ORDER BY c DESC")}
-        rels = {r["type"]: r["c"] for r in conn.execute(
-            "SELECT type, COUNT(*) c FROM edges GROUP BY type ORDER BY c DESC")}
-    return {"labels": labels, "rels": rels, "meta": meta}
+    """Label/relationship counts. Cached by DB identity+mtime (called on every prompt build)."""
+    path = db_path()
+    key = f"{path}:{path.stat().st_mtime_ns}" if path.exists() else "none"
+    with _stats_lock:
+        hit = _stats_cache.get(key)
+        if hit is not None:
+            return hit
+        with _connect() as conn:
+            meta = {r["k"]: r["v"] for r in conn.execute("SELECT k, v FROM meta")}
+            labels = {r["label"]: r["c"] for r in conn.execute(
+                "SELECT label, COUNT(*) c FROM nodes GROUP BY label ORDER BY c DESC")}
+            rels = {r["type"]: r["c"] for r in conn.execute(
+                "SELECT type, COUNT(*) c FROM edges GROUP BY type ORDER BY c DESC")}
+        result = {"labels": labels, "rels": rels, "meta": meta}
+        _stats_cache.clear()
+        _stats_cache[key] = result
+        return result
 
 
 def schema_text() -> str:
@@ -150,7 +164,9 @@ def schema_text() -> str:
     lines += [
         "",
         "## How to query (graph_local, action=...)",
-        "1. action=search - find a node key by English/Chinese keyword or formula;",
+        "1. action=search - find a node key by keyword/formula/author/journal/DOI/quote;",
+        "   search covers names, keys AND tracked properties (authors, doi, journal,",
+        "   text_quote, conflicting_value, location, metric_raw, fixed_conditions, ...);",
         "2. action=node - inspect all properties and direct relationships of a key;",
         "3. action=neighbors - traverse one relationship type;",
         "4. action=sql - read-only SQL on nodes / edges for aggregation and multi-hop queries.",
@@ -163,36 +179,63 @@ def schema_text() -> str:
     return _trim("\n".join(lines))
 
 
+def _fts_available(conn: sqlite3.Connection) -> bool:
+    try:
+        conn.execute("SELECT 1 FROM node_fts LIMIT 1").fetchone()
+        return True
+    except sqlite3.Error:
+        return False
+
+
+def _fts_match(q: str) -> str:
+    """Quote a user query for FTS5 MATCH (trigram). Doubles inner quotes."""
+    return '"' + q.replace('"', '""') + '"'
+
+
 def search_nodes(query: str, label: str | None = None, limit: int = 15) -> str:
     q = (query or "").strip()
     if not q:
         return "Query must not be empty."
     limit = max(1, min(MAX_ROWS, limit))
-    like = f"%{q}%"
-    where = "(name LIKE ? OR key LIKE ?)" + (" AND label = ?" if label else "")
-    wh_args: list[Any] = [like, like] + ([label] if label else [])
-    sql = f"""
-        SELECT label, name, MIN(key) AS key, COUNT(*) AS n
-        FROM nodes WHERE {where}
-        GROUP BY label, name
-        ORDER BY (name = ?) DESC, (name LIKE ?) DESC, LENGTH(name), n DESC
-        LIMIT ?"""
-    args = wh_args + [q, f"{q}%", limit]
     with _connect() as conn:
-        rows = conn.execute(sql, args).fetchall()
-        total = conn.execute(f"SELECT COUNT(*) c FROM nodes WHERE {where}", wh_args).fetchone()["c"]
-        by_label = conn.execute(
-            f"SELECT label, COUNT(*) c FROM nodes WHERE {where} GROUP BY label ORDER BY c DESC",
-            wh_args).fetchall()
+        use_fts = len(q) >= 3 and _fts_available(conn)  # trigram needs >=3 chars
+        if use_fts:
+            match = _fts_match(q)
+            # FTS returns rowids; join back to nodes for label/name/key and counts.
+            where = "node_fts MATCH ?" + (" AND n.label = ?" if label else "")
+            args: list[Any] = [match] + ([label] if label else [])
+            rows = conn.execute(f"""
+                SELECT n.label, n.name, n.key
+                FROM node_fts JOIN nodes n ON n.id = node_fts.rowid
+                WHERE {where}
+                ORDER BY (n.name = ?) DESC, (n.name LIKE ?) DESC, LENGTH(n.name), n.key
+                LIMIT ?""", args + [q, f"{q}%", limit]).fetchall()
+            total = conn.execute(f"""
+                SELECT COUNT(*) c FROM node_fts JOIN nodes n ON n.id = node_fts.rowid
+                WHERE {where}""", args).fetchone()["c"]
+            by_label = conn.execute(f"""
+                SELECT n.label, COUNT(*) c FROM node_fts JOIN nodes n ON n.id = node_fts.rowid
+                WHERE {where} GROUP BY n.label ORDER BY c DESC""", args).fetchall()
+        else:
+            like = f"%{q}%"
+            wh = "(name LIKE ? OR key LIKE ?)" + (" AND label = ?" if label else "")
+            wa = [like, like] + ([label] if label else [])
+            rows = conn.execute(f"""
+                SELECT label, name, key FROM nodes WHERE {wh}
+                ORDER BY (name = ?) DESC, (name LIKE ?) DESC, LENGTH(name), key
+                LIMIT ?""", wa + [q, f"{q}%", limit]).fetchall()
+            total = conn.execute(f"SELECT COUNT(*) c FROM nodes WHERE {wh}", wa).fetchone()["c"]
+            by_label = conn.execute(
+                f"SELECT label, COUNT(*) c FROM nodes WHERE {wh} GROUP BY label ORDER BY c DESC",
+                wa).fetchall()
     if not rows:
         hint = f" (label restricted to {label})" if label else "; try a different keyword or call action=schema first"
-        return f"No nodes matched '{q}'.{hint}"
+        return f"No nodes matched '{q}' in names/keys/tracked properties.{hint}"
     out = [f"'{q}' matched {total} nodes: " + ", ".join(f"{r['label']} {r['c']}" for r in by_label)]
     if total > len(rows):
-        out.append("(nodes sharing a name are merged; the number in parentheses is the node count)")
+        out.append("(showing closest 1 node per distinct label/key; use action=sql for the full list)")
     for r in rows:
-        suffix = f"  x{r['n']} nodes with this name" if r["n"] > 1 else ""
-        out.append(f"- [{r['label']}] {r['name']}{suffix}  `{r['key']}`")
+        out.append(f"- [{r['label']}] {r['name']}  `{r['key']}`")
     return _trim("\n".join(out))
 
 
@@ -295,8 +338,6 @@ def read_query(sql: str, limit: int = 30) -> str:
         return "SQL must not be empty."
     if not _SQL_OK.match(s):
         return "Only SELECT / WITH queries are allowed (this graph database is read-only)."
-    if _SQL_BAD.search(s):
-        return "Write-operation keywords are not allowed. Only read-only queries are accepted."
     if ";" in s:
         return "Only one statement at a time is allowed."
     limit = max(1, min(MAX_ROWS, limit))

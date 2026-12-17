@@ -57,6 +57,29 @@ NAME_FIELDS: dict[str, tuple[str, ...]] = {
     "SynthesisFlow": ("value",), "TreatmentFlow": ("value",),
 }
 
+# Props mirrored into the FTS 'stash' column. Must stay in sync with
+# backend/tools/local_graph.py SEARCH_PROPS (search behavior is defined there).
+SEARCH_PROPS: dict[str, tuple[str, ...]] = {
+    "Paper": ("authors", "doi", "journal", "title"),
+    "Catalyst": ("catalyst_name", "form", "phase", "support", "precursor"),
+    "Contradiction": ("text_quote", "conflicting_value", "location", "reason",
+                      "field", "severity_label", "resolution"),
+    "VariableExperiment": ("metric_raw", "metric_name", "variable_parameter", "fixed_conditions"),
+    "Curve": ("ref", "curve_label", "metric", "x_unit", "y_unit"),
+    "StabilityRecord": ("stability_conclusion", "structure_after_rxn", "regeneration_method"),
+    "Experiment": ("pollutant_name", "oxidant_name"),
+}
+
+
+def _stash_of(label: str, key: str, props: dict[str, Any]) -> str:
+    parts: list[str] = [str(key)]
+    for fld in SEARCH_PROPS.get(label, ()):
+        v = props.get(fld)
+        if v not in (None, "", [], {}):
+            parts.append(str(v))
+    return " ".join(parts)[:4000]
+
+
 DDL = """
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=OFF;
@@ -68,6 +91,13 @@ CREATE TABLE IF NOT EXISTS edges (
     src_key TEXT NOT NULL, dst_label TEXT NOT NULL, dst_key TEXT NOT NULL,
     props TEXT NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+-- FTS5 trigram index for fast substring search (including CJK and symbols).
+-- The graph is immutable after build, so no external-content triggers are needed.
+-- Columns are stored inside the FTS table (no content= option) so name/key/stash
+-- remain readable after a cold open from the distributed bundle.
+-- rowid is aligned with nodes.id at insert time.
+CREATE VIRTUAL TABLE IF NOT EXISTS node_fts USING fts5(
+    name, key, stash, tokenize='trigram');
 """
 
 INDEXES = """
@@ -148,6 +178,7 @@ def import_graph(src: Path, out: Path, check_only: bool = False) -> dict[str, An
     conn.executescript(DDL)
     nid = 0
     node_rows: list[tuple] = []
+    fts_rows: list[tuple] = []
     for f in node_files:
         d = json.loads(f.read_text(encoding="utf-8"))
         label = d.get("label") or f.stem.replace("nodes_", "")
@@ -159,13 +190,18 @@ def import_graph(src: Path, out: Path, check_only: bool = False) -> dict[str, An
             if not key:
                 key = f"{label}#{nid}"
             nid += 1
-            node_rows.append((nid, label, key, _name_of(label, key, props),
+            name = _name_of(label, key, props)
+            node_rows.append((nid, label, key, name,
                               json.dumps(props, ensure_ascii=False, separators=(",", ":"))))
+            fts_rows.append((nid, name, key, _stash_of(label, key, props)))
         if len(node_rows) >= 5000:
             conn.executemany("INSERT OR REPLACE INTO nodes VALUES (?,?,?,?,?)", node_rows)
+            conn.executemany("INSERT INTO node_fts(rowid,name,key,stash) VALUES (?,?,?,?)", fts_rows)
             node_rows.clear()
+            fts_rows.clear()
     if node_rows:
         conn.executemany("INSERT OR REPLACE INTO nodes VALUES (?,?,?,?,?)", node_rows)
+        conn.executemany("INSERT INTO node_fts(rowid,name,key,stash) VALUES (?,?,?,?)", fts_rows)
     eid = 0
     edge_rows: list[tuple] = []
     for f in edge_files:

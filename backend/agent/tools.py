@@ -337,7 +337,7 @@ tools_registry["graph_local"] = _make_async_tool(
         "降解效率/实验条件、动力学、文献矛盾等图谱内事实，且 graph_query（Neo4j）不可用或返回连接错误时，"
         "必须用本工具查询，不要凭记忆编造数据。**按 action 选动作：\n"
         "· schema —— 看图谱结构（节点标签/关系类型/各标签示例属性/查询工作流），首次查先调它；\n"
-        "· search —— 按中英文名/分子式/paper_id 找节点 key，如 query='Fe3O4'、'四环素'、'Khovanets'；\n"
+        "· search —— 按关键词找节点 key：中英文名/分子式/paper_id，也搜作者、期刊、DOI、矛盾引文、实验条件等属性，如 query='Fe3O4'、'四环素'、'Makido'、'conclusion contradicted'；\n"
         "· node —— 给定 key 看全部属性与直接关系；· neighbors —— 给定 key 遍历关系（rel/direction 可筛）；\n"
         "· sql —— 对 nodes/edges 两张表跑只读 SQL 做聚合与多跳统计。\n"
         "工作流：先 schema → 再 search 拿 key → 再 node/neighbors 深查 → 需要统计用 sql。绝不猜 key。\n"
