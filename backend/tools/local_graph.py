@@ -58,6 +58,34 @@ _init_lock = threading.Lock()
 _stats_cache: dict[str, Any] = {}
 _stats_lock = threading.Lock()
 
+# An extracted DB is reused only if it still carries every table the query tool
+# relies on. Older bundles predated the FTS index; without this check they would
+# keep being reused after an upgrade and property search would silently degrade
+# to name/key-only matching. Keyed by path+mtime, so it is free on the hot path.
+_db_validated_key: str | None = None
+_DB_REQUIRED_TABLES = ("nodes", "edges", "meta", "node_fts")
+
+
+def _db_is_current(path: Path) -> bool:
+    """True if the extracted DB is readable and has all required tables."""
+    global _db_validated_key
+    key = f"{path}:{path.stat().st_mtime_ns}"
+    if _db_validated_key == key:
+        return True
+    try:
+        conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=1)
+        try:
+            names = {r[0] for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type IN ('table','view')")}
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError):
+        return False
+    ok = all(t in names for t in _DB_REQUIRED_TABLES)
+    if ok:
+        _db_validated_key = key
+    return ok
+
 
 def db_path() -> Path:
     """Runtime location of the graph database: ``workspace/graph/truthcross.sqlite``."""
@@ -65,20 +93,32 @@ def db_path() -> Path:
 
 
 def ensure_graph() -> bool:
-    """Materialize the bundled graph on first use. Returns True if the DB is available."""
+    """Materialize the bundled graph on first use. Returns True if the DB is available.
+
+    An extracted DB from an older bundle (e.g. one without the FTS index) or a
+    corrupt/partial file is replaced from the shipped bundle, so upgrades do not
+    silently lose query capabilities.
+    """
+    global _db_validated_key
     path = db_path()
-    if path.exists():
+    if path.exists() and _db_is_current(path):
         return True
     if not BUNDLED_DB_GZ.exists():
         return False
     with _init_lock:
         if path.exists():
-            return True
+            if _db_is_current(path):
+                return True
+            try:
+                path.unlink()
+            except OSError:
+                pass  # Windows may hold the file; os.replace below can still win
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".sqlite.extracting")
         with gzip.open(BUNDLED_DB_GZ, "rb") as src, open(tmp, "wb") as dst:
             shutil.copyfileobj(src, dst, length=1024 * 1024)
         os.replace(tmp, path)
+        _db_validated_key = None
     return True
 
 
@@ -300,6 +340,8 @@ def neighbors(key: str, rel: str | None = None, direction: str = "both", limit: 
         return "Key must not be empty."
     limit = max(1, min(MAX_ROWS, limit))
     direction = (direction or "both").lower()
+    if direction not in ("in", "out", "both"):
+        direction = "both"  # tolerate stray model output instead of emitting invalid SQL
     where, args = [], []
     if direction in ("out", "both"):
         where.append("src_key = ?")
@@ -332,13 +374,43 @@ def neighbors(key: str, rel: str | None = None, direction: str = "both", limit: 
     return _trim("\n".join(out))
 
 
+def _has_statement_separator(sql: str) -> bool:
+    """Detect a semicolon that is actually a statement break, not one inside a literal/comment."""
+    i, n = 0, len(sql)
+    in_str = False
+    while i < n:
+        c = sql[i]
+        if in_str:
+            if c == "'":
+                if i + 1 < n and sql[i + 1] == "'":  # SQL escaped quote
+                    i += 2
+                    continue
+                in_str = False
+        elif c == "'":
+            in_str = True
+        elif c == "-" and i + 1 < n and sql[i + 1] == "-":
+            j = sql.find("\n", i + 2)
+            if j == -1:
+                break
+            i = j
+        elif c == "/" and i + 1 < n and sql[i + 1] == "*":
+            j = sql.find("*/", i + 2)
+            if j == -1:
+                break
+            i = j + 1
+        elif c == ";":
+            return True
+        i += 1
+    return False
+
+
 def read_query(sql: str, limit: int = 30) -> str:
     s = (sql or "").strip().rstrip(";").strip()
     if not s:
         return "SQL must not be empty."
     if not _SQL_OK.match(s):
         return "Only SELECT / WITH queries are allowed (this graph database is read-only)."
-    if ";" in s:
+    if _has_statement_separator(s):
         return "Only one statement at a time is allowed."
     limit = max(1, min(MAX_ROWS, limit))
     try:
@@ -373,7 +445,8 @@ def prompt_section() -> str:
         "evidence or contradictory findings, query it before answering instead of inventing "
         "numbers from memory:\n"
         "1. graph_local(action=schema) - inspect labels, relationships and query workflow (call first);\n"
-        "2. graph_local(action=search, query=...) - find node keys by name/formula/paper_id;\n"
+        "2. graph_local(action=search, query=...) - find node keys by name/formula/paper_id,\n"
+        "   or by author, journal, DOI, quoted evidence and experimental conditions;\n"
         "3. graph_local(action=node|neighbors, key=...) - inspect properties and traverse edges;\n"
         "4. graph_local(action=sql, sql=...) - read-only SQL for aggregation and multi-hop statistics.\n"
         "Include the key node keys and source papers in the answer so they can be verified."

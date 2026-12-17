@@ -72,6 +72,55 @@ class TestBundledGraph(unittest.TestCase):
         self.assertIn("matched", local_graph.search_nodes("pH", limit=3))
         self.assertNotIn("No nodes", local_graph.search_nodes("pH", limit=3))
 
+    def test_03d_neighbors_invalid_direction_tolerated(self):
+        # Stray model output must degrade to "both", not emit invalid SQL.
+        hit = local_graph.search_nodes("Fe3O4", label="Catalyst", limit=1)
+        key = hit.split("`")[1]
+        for bad in ("sideways", "BOGUS", ""):
+            out = local_graph.neighbors(key, direction=bad, limit=2)
+            self.assertIn("Neighbors", out)
+
+    def test_03e_sql_literal_semicolon_not_statement_break(self):
+        # Semicolons inside string literals and comments are not multi-statement separators.
+        out = local_graph.read_query("SELECT 'x;y' AS v", 1)
+        self.assertIn("x;y", out)
+        self.assertNotIn("one statement", out)
+        out2 = local_graph.read_query("SELECT 'it''s; fine' AS v", 1)
+        self.assertIn("it's; fine", out2)
+        # A genuine second statement is still rejected.
+        self.assertIn("one statement", local_graph.read_query("SELECT 1; SELECT 2", 1))
+
+    def test_03f_legacy_db_without_fts_is_replaced(self):
+        # Simulate an extracted DB from an older bundle (no FTS index): the next
+        # ensure_graph() must rebuild from the shipped bundle instead of reusing it.
+        import shutil
+        import sqlite3
+        legacy = Path(self._tmp) / "legacy" / "truthcross.sqlite"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self._db, legacy)
+        conn = sqlite3.connect(legacy)
+        try:
+            conn.execute("DROP TABLE node_fts")
+            conn.commit()
+        finally:
+            conn.close()
+        with mock.patch.object(local_graph, "db_path", return_value=legacy):
+            self.assertTrue(local_graph.ensure_graph())
+            check = sqlite3.connect(legacy)
+            try:
+                n = check.execute(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE name='node_fts'").fetchone()[0]
+            finally:
+                check.close()
+            self.assertEqual(n, 1)
+            self.assertIn("[Paper]", local_graph.search_nodes("Makido", limit=2))
+        shutil.rmtree(legacy.parent, ignore_errors=True)
+
+    def test_03g_prompt_mentions_property_search(self):
+        text = local_graph.prompt_section()
+        self.assertIn("author", text)
+        self.assertIn("DOI", text)
+
     def test_05b_sql_literal_not_false_positive(self):
         # A string literal containing a write-keyword must not be rejected.
         out = local_graph.read_query("SELECT name FROM nodes WHERE name LIKE '%create%' LIMIT 1", 1)

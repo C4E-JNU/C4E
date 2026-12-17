@@ -13,6 +13,14 @@ graph is queryable offline, with no Neo4j server, credentials or network.
   single `SELECT` / `WITH` statement.
 - `graph_local` is registered in `backend/agent/tools.py` alongside (not
   replacing) the Neo4j-backed `graph_query` tool.
+- The database carries a self-contained FTS5 (trigram) index over selected
+  node properties, so `action=search` also matches authors, journals, DOIs,
+  quoted evidence and experimental conditions — not only node names/keys.
+  Substring and CJK queries work and take milliseconds. All 1,812 contradiction
+  nodes also carry `ledger_xlsx` / `ledger_row` for row-exact traceability into
+  the deposited supporting-data spreadsheet.
+- An older extracted `workspace/graph/truthcross.sqlite` that predates the FTS
+  index is detected and transparently replaced from this bundle on first use.
 
 ## Rebuilding the bundle
 

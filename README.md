@@ -25,13 +25,13 @@ The Fenton pipeline is also a **reference design**. The [`mining-workflow-builde
 ```bash
 git clone https://github.com/C4E-JNU/C4E.git
 cd C4E
-start.bat
+bootstrap.bat
 ```
 
-The first run of `start.bat` does three things automatically:
+The first run of `bootstrap.bat` does three things automatically:
 
 1. Downloads the ~200 MB portable runtime package from [Releases](https://github.com/C4E-JNU/C4E/releases) (bundling Python 3.11, all dependencies and embedding models);
-2. Extracts it into the current directory;
+2. Extracts **only the runtime** (`python\`, `model_cache\`, `C4EAI.exe`) into the current directory. Your cloned source files are never overwritten, so you always run the code from this repository;
 3. Starts the backend and opens <http://127.0.0.1:8080> in your browser.
 
 From the second run onward, just double-click `start.bat`; it will not download again. If no Release has been uploaded, the script falls back to creating a `.venv` with the system Python and installing dependencies.

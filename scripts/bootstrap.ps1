@@ -15,6 +15,35 @@ if (Test-Path -LiteralPath $python) {
 $zip = Join-Path $env:TEMP "C4EAI-Portable.zip"
 $downloadOk = $false
 
+function Expand-Runtime {
+    param([string]$Archive, [string]$Destination)
+    # Extract ONLY the runtime payload. Expanding the whole portable zip here
+    # would overwrite the freshly cloned source tree with the older copy that
+    # was packaged into the Release, silently rolling back code and the bundled
+    # offline graph. Source files must always come from the repository.
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zipFile = [System.IO.Compression.ZipFile]::OpenRead($Archive)
+    try {
+        foreach ($entry in $zipFile.Entries) {
+            $name = ($entry.FullName -replace '\\', '/')
+            $isRuntime = $name.StartsWith('python/') -or $name.StartsWith('model_cache/') -or $name -eq 'C4EAI.exe'
+            if (-not $isRuntime) { continue }
+            $parts = $name -split '/'
+            if ($parts -contains '..') { continue }  # zip-slip guard
+            $target = Join-Path $Destination ($name -replace '/', [IO.Path]::DirectorySeparatorChar)
+            $parent = Split-Path -Parent $target
+            if (-not (Test-Path -LiteralPath $parent)) {
+                New-Item -ItemType Directory -Path $parent -Force | Out-Null
+            }
+            if (-not [string]::IsNullOrEmpty($entry.Name)) {
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $target, $true)
+            }
+        }
+    } finally {
+        $zipFile.Dispose()
+    }
+}
+
 function Download-Asset {
     param([string]$Url, [string]$OutFile)
     for ($attempt = 1; $attempt -le 3; $attempt++) {
@@ -51,14 +80,8 @@ try {
         throw "Could not download the portable runtime from GitHub."
     }
 
-    Write-Host "Extracting runtime..."
-    $tar = Get-Command tar.exe -ErrorAction SilentlyContinue
-    if ($tar) {
-        & $tar.Source -xf $zip -C $root
-        if ($LASTEXITCODE -ne 0) { throw "tar exited with code $LASTEXITCODE." }
-    } else {
-        Expand-Archive -LiteralPath $zip -DestinationPath $root -Force
-    }
+    Write-Host "Extracting runtime (source files left untouched)..."
+    Expand-Runtime -Archive $zip -Destination $root
 
     if (-not (Test-Path -LiteralPath $python)) {
         throw "python\python.exe was not found after extraction."
