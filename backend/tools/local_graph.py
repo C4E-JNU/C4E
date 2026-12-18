@@ -158,6 +158,44 @@ def _trim(text: str) -> str:
     return text[:MAX_TEXT] + f"\n… (output truncated at {len(text)} chars; narrow the query)"
 
 
+# A datum is "flagged" only when a graded contradiction of severity A-D touches
+# it. Pending/E contradictions are surfaced as "review" so the model still knows
+# the number is contested, without drowning every answer in warnings.
+def _flag_level(sev: str, status: str) -> str:
+    s = (sev or "").strip().upper()
+    st = (status or "").strip().lower()
+    if st.startswith("graded") and s in ("A", "B", "C", "D"):
+        return "FLAGGED"
+    return "REVIEW"
+
+
+def _unpack_refs(props_json: str) -> list[dict[str, Any]]:
+    try:
+        v = json.loads(props_json or "{}").get("contradiction_refs")
+        return v if isinstance(v, list) else []
+    except ValueError:
+        return []
+
+
+def _caution_block(refs: list[dict[str, Any]]) -> list[str]:
+    """Render the prominent caution block prepended to a data node's detail."""
+    flagged = [r for r in refs if _flag_level(r.get("sev", ""), r.get("status", "")) == "FLAGGED"]
+    review = [r for r in refs if r not in flagged]
+    out = [f"## ⚠ DATA CAUTION — {len(refs)} contradictions touch this datum "
+           f"({len(flagged)} flagged, {len(review)} review)"]
+    for r in (flagged + review)[:8]:
+        lvl = _flag_level(r.get("sev", ""), r.get("status", ""))
+        adopted = (r.get("adopted") or "—")[:70]
+        out.append(f"- [{lvl}] {r.get('sev','')}/{r.get('status','')} · `{r.get('cid','')}` · "
+                   f"ledger row {r.get('row','?')} · loc={r.get('loc','')[:50]} · "
+                   f"adopted={adopted}")
+    if len(refs) > 8:
+        out.append(f"  … and {len(refs)-8} more. Use action=contradictions key=<this key> for the full list.")
+    out.append("→ When citing this value, disclose the contested status and the adopted value "
+               "(see ledger_xlsx / ledger_row), or state that the verdict is pending.")
+    return out
+
+
 # ---------------- query primitives ----------------
 
 def stats() -> dict[str, Any]:
@@ -209,7 +247,12 @@ def schema_text() -> str:
         "   text_quote, conflicting_value, location, metric_raw, fixed_conditions, ...);",
         "2. action=node - inspect all properties and direct relationships of a key;",
         "3. action=neighbors - traverse one relationship type;",
-        "4. action=sql - read-only SQL on nodes / edges for aggregation and multi-hop queries.",
+        "4. action=contradictions - list all contradictions attached to a paper_id, a data key",
+        "   (VariableExperiment/Curve), or a contradiction key; each shows severity, verdict,",
+        "   adopted value and ledger row. Use this whenever a cited number is flagged as contested;",
+        "5. action=sql - read-only SQL on nodes / edges for aggregation and multi-hop queries.",
+        "CONTESTED DATA: VariableExperiment/Curve nodes may carry `contradiction_refs`. action=node",
+        "auto-prepends a DATA CAUTION block for them; graded A-D = FLAGGED, pending/E = REVIEW.",
         "Never invent keys: always search first.",
         "",
         "## Table schema (for action=sql)",
@@ -268,6 +311,18 @@ def search_nodes(query: str, label: str | None = None, limit: int = 15) -> str:
             by_label = conn.execute(
                 f"SELECT label, COUNT(*) c FROM nodes WHERE {wh} GROUP BY label ORDER BY c DESC",
                 wa).fetchall()
+        # Caution flags only for the few returned rows (not all FTS matches) —
+        # computing json_extract inside the ranked query made long queries take
+        # minutes. A bounded IN lookup on <=limit keys is negligible.
+        keys = [r["key"] for r in rows]
+        caut_by_key: dict[str, int] = {}
+        if keys:
+            ph = ",".join("?" for _ in keys)
+            for cr in conn.execute(
+                f"SELECT key, json_array_length(json_extract(props,'$.contradiction_refs')) c "
+                f"FROM nodes WHERE key IN ({ph})", keys):
+                if cr["c"] and cr["c"] > 0:
+                    caut_by_key[cr["key"]] = cr["c"]
     if not rows:
         hint = f" (label restricted to {label})" if label else "; try a different keyword or call action=schema first"
         return f"No nodes matched '{q}' in names/keys/tracked properties.{hint}"
@@ -275,7 +330,11 @@ def search_nodes(query: str, label: str | None = None, limit: int = 15) -> str:
     if total > len(rows):
         out.append("(showing closest 1 node per distinct label/key; use action=sql for the full list)")
     for r in rows:
-        out.append(f"- [{r['label']}] {r['name']}  `{r['key']}`")
+        c = caut_by_key.get(r["key"], 0)
+        caut = f"  ⚠{c}" if c > 0 else ""
+        out.append(f"- [{r['label']}] {r['name']}  `{r['key']}`{caut}")
+    if any("⚠" in x for x in out):
+        out.append("(⚠N = node has N contradiction flags; inspect with action=node / action=contradictions)")
     return _trim("\n".join(out))
 
 
@@ -291,7 +350,13 @@ def node_detail(key: str, label: str | None = None) -> str:
         if not row:
             return f"No node with key '{key}'. Use graph_local(action=search) to find the exact key first."
         props = _pack(row["props"])
-        head = [f"# {row['label']} - {row['name']}", f"key: `{row['key']}`", "", "## Properties"]
+        head = [f"# {row['label']} - {row['name']}", f"key: `{row['key']}`"]
+        # Contested data: put the caution ABOVE properties so it cannot be missed.
+        refs = _unpack_refs(row["props"])
+        if refs:
+            head += [""] + _caution_block(refs)
+            props.pop("contradiction_refs", None)  # already rendered; avoid duplicate noise
+        head += ["", "## Properties"]
         used = sum(len(x) + 1 for x in head)
         shown: list[str] = []
         hidden: list[str] = []
@@ -331,6 +396,70 @@ def node_detail(key: str, label: str | None = None) -> str:
     for k, items in grouped.items():
         total = next(r["n"] for r in rels if f"{r['type']}({r['dir']})" == k)
         out.append(f"- {k} x{total}: " + ", ".join(f"`{i}`" for i in items))
+    return _trim("\n".join(out))
+
+
+def contradictions(key: str, limit: int = 20) -> str:
+    """List contradictions for a paper_id, a data key (Curve/VE), or a contradiction key.
+
+    Resolves the input in this order: exact Contradiction node -> exact
+    VariableExperiment/Curve node (via its contradiction_refs) -> exact Paper
+    node or bare paper_id (via HAS_CONTRADICTION edges). Returns severity,
+    review status, adopted value and ledger row for each contradiction.
+    """
+    key = (key or "").strip()
+    if not key:
+        return "Key must not be empty. Provide a paper_id, a data key, or a contradiction key."
+    limit = max(1, min(MAX_ROWS, limit))
+    with _connect() as conn:
+        node = conn.execute("SELECT label, props FROM nodes WHERE key=? LIMIT 1", (key,)).fetchone()
+        rows: list[dict[str, Any]] = []
+        title = ""
+        if node and node["label"] == "Contradiction":
+            p = json.loads(node["props"] or "{}")
+            rows = [p]
+            title = f"Contradiction `{key}`"
+            affected = p.get("affected_keys") or []
+        elif node and node["label"] in ("VariableExperiment", "Curve"):
+            refs = _unpack_refs(node["props"])
+            title = f"{len(refs)} contradictions touching data `{key}`"
+            affected = []
+            for r in refs:
+                full = conn.execute(
+                    "SELECT props FROM nodes WHERE label='Contradiction' AND key=? LIMIT 1",
+                    (r.get("cid", ""),)).fetchone()
+                rows.append(json.loads(full["props"]) if full else r)
+        else:
+            # Paper node or bare paper_id -> HAS_CONTRADICTION edges
+            pid = key
+            if node and node["label"] == "Paper":
+                pid = key
+            recs = conn.execute(
+                """SELECT n.props FROM edges e JOIN nodes n ON n.key=e.dst_key
+                   WHERE e.type='HAS_CONTRADICTION' AND e.src_key=? LIMIT ?""",
+                (pid, limit)).fetchall()
+            rows = [json.loads(r["props"]) for r in recs]
+            title = f"{len(rows)} contradictions in paper `{pid}`"
+            affected = []
+    if not rows:
+        return (f"No contradictions found for '{key}'. It may be clean, or the key is unknown — "
+                "use action=search to confirm the exact key/paper_id.")
+    out = [f"# {title}"]
+    for p in rows[:limit]:
+        lvl = _flag_level(p.get("severity", ""), p.get("review_status", ""))
+        adopted = str(p.get("adopted_value") or "—")[:90]
+        loc = str(p.get("location") or "")[:60]
+        out.append(
+            f"- [{lvl}] {p.get('severity','')}/{p.get('review_status','')} "
+            f"`{p.get('contradiction_id','')}` · {p.get('evidence_source','')} · "
+            f"loc={loc} · ledger row={p.get('ledger_row','?')}\n"
+            f"    adopted: {adopted}"
+        )
+        if p.get("reason"):
+            out.append(f"    reason: {str(p['reason'])[:110]}")
+    if affected:
+        out.append(f"\nAffected data keys ({len(affected)}): " + ", ".join(f"`{k}`" for k in affected[:10]))
+    out.append("\nDisclose contested status + adopted value (ledger_xlsx/ledger_row) when citing these data.")
     return _trim("\n".join(out))
 
 
@@ -448,6 +577,12 @@ def prompt_section() -> str:
         "2. graph_local(action=search, query=...) - find node keys by name/formula/paper_id,\n"
         "   or by author, journal, DOI, quoted evidence and experimental conditions;\n"
         "3. graph_local(action=node|neighbors, key=...) - inspect properties and traverse edges;\n"
-        "4. graph_local(action=sql, sql=...) - read-only SQL for aggregation and multi-hop statistics.\n"
+        "4. graph_local(action=contradictions, key=...) - list all contradictions for a paper_id,\n"
+        "   a data key or a contradiction key (severity / verdict / adopted value / ledger row);\n"
+        "5. graph_local(action=sql, sql=...) - read-only SQL for aggregation and multi-hop statistics.\n"
+        "CONTESTED DATA RULE: if action=node shows a 'DATA CAUTION' block, or search shows ⚠N, "
+        "the value is disputed. Before citing it, call action=contradictions and disclose the "
+        "verdict + adopted value + ledger row (or state the verdict is pending). Never present a "
+        "flagged number as settled fact.\n"
         "Include the key node keys and source papers in the answer so they can be verified."
     )

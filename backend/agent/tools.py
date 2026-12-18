@@ -46,7 +46,7 @@ class GraphQueryParams(BaseModel):
 
 class GraphLocalParams(BaseModel):
     """离线内置图谱的查询入口参数（schema / search / node / neighbors / sql）。"""
-    action: str = Field(description="动作：schema=先看图谱结构（首次调用）｜search=按名称/分子式/关键词找节点 key｜node=看某 key 的属性与关系｜neighbors=遍历某 key 的关系｜sql=只读 SQL 聚合/多跳查询")
+    action: str = Field(description="动作：schema=先看图谱结构（首次调用）｜search=按名称/分子式/关键词找节点 key｜node=看某 key 的属性与关系（存疑数据会自动显示 DATA CAUTION 告警）｜neighbors=遍历某 key 的关系｜contradictions=按 paper_id/数据 key/矛盾 key 列出相关矛盾（严重程度/裁定/采用值/台账行号）｜sql=只读 SQL 聚合/多跳查询")
     query: str = Field(default="", description="action=search 时填：关键词，如 'Fe3O4'、'tetracycline'、'Khovanets'")
     label: str = Field(default="", description="action=search/node 时可选：限定节点标签，如 Catalyst / Paper / Experiment；空表示全部")
     key: str = Field(default="", description="action=node/neighbors 时填：节点 key（先用 search 拿到，如 '05_Khovanets(e)::C1'）")
@@ -322,11 +322,15 @@ async def _exec_graph_local(action: str = "", query: str = "", label: str = "",
         if not (key or "").strip():
             return json.dumps({"error": "action=neighbors 需要提供 key"}, ensure_ascii=False)
         return _local_graph.neighbors(key, rel or None, direction, limit)
+    if a == "contradictions":
+        if not (key or "").strip():
+            return json.dumps({"error": "action=contradictions 需要提供 key（paper_id / 数据 key / 矛盾 key）"}, ensure_ascii=False)
+        return _local_graph.contradictions(key, limit)
     if a == "sql":
         if not (sql or "").strip():
             return json.dumps({"error": "action=sql 需要提供 sql 语句"}, ensure_ascii=False)
         return _local_graph.read_query(sql, limit)
-    return json.dumps({"error": "未知 action: %r（可用 schema / search / node / neighbors / sql）" % action},
+    return json.dumps({"error": "未知 action: %r（可用 schema / search / node / neighbors / contradictions / sql）" % action},
                       ensure_ascii=False)
 
 
@@ -338,7 +342,9 @@ tools_registry["graph_local"] = _make_async_tool(
         "必须用本工具查询，不要凭记忆编造数据。**按 action 选动作：\n"
         "· schema —— 看图谱结构（节点标签/关系类型/各标签示例属性/查询工作流），首次查先调它；\n"
         "· search —— 按关键词找节点 key：中英文名/分子式/paper_id，也搜作者、期刊、DOI、矛盾引文、实验条件等属性，如 query='Fe3O4'、'四环素'、'Makido'、'conclusion contradicted'；\n"
-        "· node —— 给定 key 看全部属性与直接关系；· neighbors —— 给定 key 遍历关系（rel/direction 可筛）；\n"
+        "· node —— 给定 key 看全部属性与直接关系；存疑数据顶部会自动出现 ⚠ DATA CAUTION 告警；\n"
+        "· neighbors —— 给定 key 遍历关系（rel/direction 可筛）；\n"
+        "· contradictions —— 给定 paper_id / 数据 key / 矛盾 key，一次列出相关矛盾的严重程度、裁定状态、采用值和台账行号；凡 node 告警或 search 显示 ⚠N 的数据，引用前必须用本动作核实；\n"
         "· sql —— 对 nodes/edges 两张表跑只读 SQL 做聚合与多跳统计。\n"
         "工作流：先 schema → 再 search 拿 key → 再 node/neighbors 深查 → 需要统计用 sql。绝不猜 key。\n"
         "表结构：nodes(id,label,key,name,props) / edges(id,type,src_label,src_key,dst_label,dst_key,props)，"

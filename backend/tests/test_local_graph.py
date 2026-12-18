@@ -121,6 +121,54 @@ class TestBundledGraph(unittest.TestCase):
         self.assertIn("author", text)
         self.assertIn("DOI", text)
 
+    def test_03h_flag_level(self):
+        # Only graded A-D is FLAGGED; pending and severity E are REVIEW.
+        self.assertEqual(local_graph._flag_level("A", "graded_by_arbiter"), "FLAGGED")
+        self.assertEqual(local_graph._flag_level("D", "graded"), "FLAGGED")
+        self.assertEqual(local_graph._flag_level("A", "pending"), "REVIEW")
+        self.assertEqual(local_graph._flag_level("E", "graded_by_arbiter"), "REVIEW")
+
+    def test_03i_search_marks_contested_nodes(self):
+        # Some data nodes carry contradiction_refs; search must surface a ⚠ marker.
+        import sqlite3
+        c = sqlite3.connect(f"file:{self._db.as_posix()}?mode=ro", uri=True)
+        row = c.execute("SELECT key FROM nodes WHERE label='Curve' AND "
+                        "json_type(props,'$.contradiction_refs')='array' LIMIT 1").fetchone()
+        c.close()
+        self.assertIsNotNone(row, "expected at least one contested Curve in the bundle")
+        # Search by the full key so the exact contested node is in the results.
+        out = local_graph.search_nodes(row[0], label="Curve", limit=10)
+        self.assertIn("⚠", out)
+        self.assertIn("contradiction flags", out)
+
+    def test_03j_node_detail_shows_caution(self):
+        import sqlite3
+        c = sqlite3.connect(f"file:{self._db.as_posix()}?mode=ro", uri=True)
+        row = c.execute("SELECT key FROM nodes WHERE label='Curve' AND "
+                        "json_type(props,'$.contradiction_refs')='array' LIMIT 1").fetchone()
+        c.close()
+        out = local_graph.node_detail(row[0])
+        self.assertIn("DATA CAUTION", out)
+        self.assertIn("ledger row", out)
+        self.assertIn("disclose", out.lower())
+
+    def test_03k_contradictions_three_inputs(self):
+        import sqlite3, json as _j
+        c = sqlite3.connect(f"file:{self._db.as_posix()}?mode=ro", uri=True)
+        ckey = c.execute("SELECT key FROM nodes WHERE label='Curve' AND "
+                         "json_type(props,'$.contradiction_refs')='array' LIMIT 1").fetchone()[0]
+        cid = c.execute("SELECT key FROM nodes WHERE label='Contradiction' AND "
+                        "json_type(props,'$.affected_keys')='array' LIMIT 1").fetchone()[0]
+        pid = _j.loads(c.execute("SELECT props FROM nodes WHERE label='Contradiction' LIMIT 1").fetchone()[0])["paper_id"]
+        c.close()
+        for inp in (ckey, cid, pid):
+            out = local_graph.contradictions(inp, limit=5)
+            self.assertIn("contradiction", out.lower())
+            self.assertNotIn("No contradictions found", out)
+        # Bad key degrades gracefully
+        self.assertIn("No contradictions found", local_graph.contradictions("does-not-exist-xyz"))
+
+
     def test_05b_sql_literal_not_false_positive(self):
         # A string literal containing a write-keyword must not be rejected.
         out = local_graph.read_query("SELECT name FROM nodes WHERE name LIKE '%create%' LIMIT 1", 1)
@@ -174,6 +222,8 @@ class TestBundledGraph(unittest.TestCase):
         self.assertEqual(t.name, "graph_local")
         self.assertIn("schema", t.description)
         self.assertIn("sql", t.description)
+        self.assertIn("contradictions", t.description)
+        self.assertIn("DATA CAUTION", t.description)
         out = __import__("asyncio").run(_exec_graph_local(action="schema"))
         self.assertIn("TruthCross local graph", out)
 

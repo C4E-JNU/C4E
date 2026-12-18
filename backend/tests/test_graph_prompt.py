@@ -44,6 +44,16 @@ class TestGraphCapabilityLine(unittest.TestCase):
     def test_none_safe(self):
         self.assertIn("未启用图谱工具", _graph_capability_line(None))
 
+    def test_local_mentions_contradictions_and_disclosure(self):
+        # The contested-data workflow must be advertised whenever graph_local is on.
+        line = _graph_capability_line(["graph_local"])
+        self.assertIn("contradictions", line)
+        self.assertIn("存疑", line)
+        self.assertIn("披露", line)
+        line2 = _graph_capability_line(["graph_query", "graph_local"])
+        self.assertIn("contradictions", line2)
+        self.assertIn("披露", line2)
+
 
 if __name__ == "__main__":
     unittest.main()

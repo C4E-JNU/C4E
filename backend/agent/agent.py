@@ -366,11 +366,13 @@ def _graph_capability_line(enabled_tools: list[str] | None) -> str:
     has_local = "graph_local" in enabled
     if has_remote and has_local:
         return ("① 图谱查询：graph_query（schema / cypher / search，远端 Neo4j）+ "
-                "graph_local（schema / search / node / neighbors / sql，离线内置图谱，无需联网）—— "
-                "查催化剂、污染物、实验条件、矛盾记录；graph_query 连不上时改用 graph_local，不要谎称查不了；")
+                "graph_local（schema / search / node / neighbors / contradictions / sql，离线内置图谱，无需联网）—— "
+                "查催化剂、污染物、实验条件、矛盾记录；graph_query 连不上时改用 graph_local，不要谎称查不了；"
+                "引用数值前必须查存疑标记并披露矛盾裁定；")
     if has_local:
-        return ("① 图谱查询：graph_local（schema / search / node / neighbors / sql，离线内置图谱，无需联网）—— "
-                "查催化剂、污染物、实验条件、矛盾记录；本会话未启用远端 graph_query，全部用 graph_local；")
+        return ("① 图谱查询：graph_local（schema / search / node / neighbors / contradictions / sql，离线内置图谱，无需联网）—— "
+                "查催化剂、污染物、实验条件、矛盾记录；本会话未启用远端 graph_query，全部用 graph_local；"
+                "引用数值前必须检查存疑标记并披露矛盾裁定；")
     if has_remote:
         return ("① 图谱查询：graph_query（schema / cypher / search，远端 Neo4j）—— "
                 "查催化剂、污染物、实验条件、矛盾记录；")
@@ -407,6 +409,11 @@ async def _build_system_prompt(enabled_tools: list[str], loaded_skills: list[str
         "专业英文术语（如 catalyst、pollutant、photocatalysis、GraphRAG、DOI）保留原样即可，不必翻译。",
         "- 需要哪些能力时，直接使用对应工具（工具的能力与用法由各工具的接口说明给出）。",
         "- 图谱查询、联网搜索、文件解析、技能读取等，按用户问题需求选择合适的工具。",
+        "- **【图谱数值存疑披露·硬规则】** 用 graph_local 引用任何图谱数值（效率/速率/条件/结论）前："
+        "① 若 action=node 返回 `DATA CAUTION` 块或 action=search 命中 `⚠N`，该数值来自有矛盾的文献，不得当成定论；"
+        "② 必须先用 action=contradictions key=<该数据 key 或 paper_id> 查清矛盾严重程度、裁定状态与采用值；"
+        "③ 回答中必须披露『该数值存在文献矛盾（严重程度 X，裁定 Y，采用值 Z，见台账第 N 行）』；裁定未定则明说『待复核』；"
+        "④ 绝不把 FLAGGED 数值当作无争议事实呈现，也不要隐瞒矛盾只报一个漂亮数字。",
         "- **不要在回答中重复或引用工具返回的原始 JSON 数据**。工具执行结果已被系统自动展示给用户，你在回答中只给出结论和分析。",
         "- **最终回答简洁明了**，不要包含中间步骤的描述。用户能看到你调用了哪些工具。",
         "## 纪律（照着做，别打折扣）",
